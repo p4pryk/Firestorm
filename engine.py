@@ -9,7 +9,7 @@ import requests
 
 import rules
 
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 # Response headers worth recording. Behavioral only: no Server/Via vendor values
 # are captured, so the tool never drifts into product fingerprinting.
 OBSERVED_HEADERS = ("location", "www-authenticate", "retry-after", "content-type")
@@ -42,6 +42,7 @@ FIELDS = (
     "content_type_class",
     "signals",
     "similarity",
+    "control_stability",
 )
 BODY_LIMIT = 65536
 
@@ -86,9 +87,10 @@ def validate_target(url, allow_remote=False):
 class ProbeClient:
     """One bounded request path: no redirects, proxy env, retries or cookie carryover."""
 
-    def __init__(self, timeout=5, interval=0.2, max_requests=100, cancel=None):
+    def __init__(self, timeout=5, interval=0.2, max_requests=100, cancel=None, ruleset=None):
         self.timeout, self.interval, self.max_requests = timeout, interval, max_requests
         self.cancel = cancel
+        self.ruleset = ruleset
         self.count = 0
         self.last_start = None
         self.stopped = False
@@ -161,6 +163,7 @@ class ProbeClient:
                     custom_block_status,
                     headers=headers,
                     probe_value=str(payload.get("value", "")),
+                    ruleset=self.ruleset,
                 )
                 row["_signals"] = signals
                 row["signals"] = ";".join(signal.code for signal in signals)
@@ -168,7 +171,7 @@ class ProbeClient:
             # Keep HTTP evidence when headers arrived but body transfer failed.
             if row["status"] is not None:
                 row["result"], row["reason"], signals = rules.classify(
-                    row["status"], "", custom_block_status
+                    row["status"], "", custom_block_status, ruleset=self.ruleset
                 )
                 row["reason"] += f"; body read failed ({type(exc).__name__})"
                 row["body_truncated"] = True

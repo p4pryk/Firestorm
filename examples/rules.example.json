@@ -1,0 +1,7 @@
+{
+  "denial_phrases": ["blocked by the lab policy", "security check failed"],
+  "replace_denial_phrases": false,
+  "divergence_ratio": 0.85,
+  "latency_factor": 4,
+  "latency_floor_ms": 500
+}

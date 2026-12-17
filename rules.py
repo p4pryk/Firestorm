@@ -18,6 +18,8 @@ Design rules:
 from __future__ import annotations
 
 import difflib
+import json
+import math
 import re
 from dataclasses import dataclass
 
@@ -59,7 +61,73 @@ SIMILARITY_BYTES = 8192
 LATENCY_FACTOR = 3.0
 LATENCY_FLOOR_MS = 300
 
+# When a control is sampled more than once, its own run-to-run similarity is the
+# noise floor. A probe must fall this far below that floor to count as divergent.
+STABILITY_MARGIN = 0.05
+
 _TOKEN = re.compile(r"[A-Za-z0-9]{6,}")
+
+
+@dataclass(frozen=True)
+class RuleSet:
+    """Operator-tunable phrases and thresholds. Defaults match the constants above."""
+
+    denial_phrases: tuple = DENIAL_PHRASES
+    divergence_ratio: float = DIVERGENCE_RATIO
+    latency_factor: float = LATENCY_FACTOR
+    latency_floor_ms: float = LATENCY_FLOOR_MS
+
+
+DEFAULT_RULES = RuleSet()
+_RULE_KEYS = {
+    "denial_phrases",
+    "replace_denial_phrases",
+    "divergence_ratio",
+    "latency_factor",
+    "latency_floor_ms",
+}
+
+
+def _number(data, key, default, low, high):
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"rules: {key} must be a finite number")
+    if not low <= value <= high:
+        raise ValueError(f"rules: {key} must be between {low} and {high}")
+    return value
+
+
+def load_ruleset(path):
+    """Read a JSON rules file. Unknown keys and out-of-range values are rejected.
+
+    Custom phrases extend the built-in list unless ``replace_denial_phrases`` is
+    true. A phrase is still only a signal: it never confirms a block.
+    """
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError("rules: expected a JSON object")
+    unknown = set(data) - _RULE_KEYS
+    if unknown:
+        raise ValueError("rules: unknown key " + ", ".join(sorted(unknown)))
+    phrases = data.get("denial_phrases", [])
+    if (
+        not isinstance(phrases, list)
+        or len(phrases) > 50
+        or not all(isinstance(item, str) and 4 <= len(item.strip()) <= 200 for item in phrases)
+    ):
+        raise ValueError("rules: denial_phrases must be up to 50 strings of 4-200 characters")
+    replace = data.get("replace_denial_phrases", False)
+    if not isinstance(replace, bool):
+        raise ValueError("rules: replace_denial_phrases must be true or false")
+    custom = tuple(item.strip().lower() for item in phrases)
+    merged = custom if replace else tuple(dict.fromkeys(DENIAL_PHRASES + custom))
+    return RuleSet(
+        denial_phrases=merged,
+        divergence_ratio=_number(data, "divergence_ratio", DIVERGENCE_RATIO, 0.01, 1),
+        latency_factor=_number(data, "latency_factor", LATENCY_FACTOR, 1, 100),
+        latency_floor_ms=_number(data, "latency_floor_ms", LATENCY_FLOOR_MS, 0, 600000),
+    )
 
 
 @dataclass(frozen=True)
@@ -111,7 +179,7 @@ def reflection_token(value: str) -> str | None:
     return max(tokens, key=len) if tokens else None
 
 
-def classify(status_code, body, custom_block_status=None, *, headers=None, probe_value=None):
+def classify(status_code, body, custom_block_status=None, *, headers=None, probe_value=None, ruleset=None):
     """Return ``(result, reason, signals)``.
 
     ``result`` and ``reason`` are byte-for-byte compatible with the historical
@@ -119,6 +187,7 @@ def classify(status_code, body, custom_block_status=None, *, headers=None, probe
     observations, all unconfirmed, suitable for display and CSV export.
     """
     headers = headers or {}
+    phrases = (ruleset or DEFAULT_RULES).denial_phrases
     body = body or ""
     lowered = body.lower()
     custom = custom_block_status or set()
@@ -141,10 +210,10 @@ def classify(status_code, body, custom_block_status=None, *, headers=None, probe
         result = "block_signal"
         reason = f"configured HTTP {status_code}; WAF attribution unconfirmed"
         signals.append(Signal("configured_status", SIGNAL_LABELS["configured_status"], f"HTTP {status_code}"))
-    elif any(phrase in lowered for phrase in DENIAL_PHRASES):
+    elif any(phrase in lowered for phrase in phrases):
         result = "block_signal"
         reason = "denial phrase in response; may be application text or reflection"
-        hit = next(phrase for phrase in DENIAL_PHRASES if phrase in lowered)
+        hit = next(phrase for phrase in phrases if phrase in lowered)
         signals.append(Signal("denial_phrase", SIGNAL_LABELS["denial_phrase"], repr(hit)))
     elif status_code in {401, 403, 406}:
         result = "ambiguous"
@@ -181,15 +250,25 @@ def body_similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a[:SIMILARITY_BYTES], b[:SIMILARITY_BYTES]).ratio()
 
 
-def comparison_signals(row, baseline, *, body=None, baseline_body=None):
+def divergence_threshold(ruleset=None, stability=None):
+    """Similarity below this is divergent. A noisy control lowers the bar."""
+    threshold = (ruleset or DEFAULT_RULES).divergence_ratio
+    if stability is not None:
+        threshold = min(threshold, max(0.0, stability - STABILITY_MARGIN))
+    return threshold
+
+
+def comparison_signals(row, baseline, *, body=None, baseline_body=None, ruleset=None, stability=None):
     """Signals that need the neutral control for context.
 
     Returns ``(similarity, signals)``. ``similarity`` is ``None`` when it cannot be
-    computed (no control, truncated or missing samples).
+    computed (no control, truncated or missing samples). ``stability`` is the
+    control's own run-to-run similarity when it was sampled more than once.
     """
+    ruleset = ruleset or DEFAULT_RULES
     signals: list[Signal] = []
     similarity = None
-    if baseline is None or baseline.get("result") != "no_block_signal":
+    if baseline is None or baseline.get("result") != "no_block_signal" or baseline.get("_unstable"):
         return similarity, tuple(signals)
 
     probe_ct = row.get("content_type_class")
@@ -207,13 +286,23 @@ def comparison_signals(row, baseline, *, body=None, baseline_body=None):
         and row.get("status") is not None
     ):
         similarity = round(body_similarity(body, baseline_body), 3)
-        if similarity < DIVERGENCE_RATIO:
+        threshold = divergence_threshold(ruleset, stability)
+        if similarity < threshold:
             signals.append(
-                Signal("body_divergence", SIGNAL_LABELS["body_divergence"], f"ratio {similarity:.2f}")
+                Signal(
+                    "body_divergence",
+                    SIGNAL_LABELS["body_divergence"],
+                    f"ratio {similarity:.2f} < {threshold:.2f}",
+                )
             )
 
     probe_ms, base_ms = row.get("elapsed_ms"), baseline.get("elapsed_ms")
-    if probe_ms and base_ms and probe_ms >= LATENCY_FLOOR_MS and probe_ms >= LATENCY_FACTOR * base_ms:
+    if (
+        probe_ms
+        and base_ms
+        and probe_ms >= ruleset.latency_floor_ms
+        and probe_ms >= ruleset.latency_factor * base_ms
+    ):
         signals.append(
             Signal("latency_outlier", SIGNAL_LABELS["latency_outlier"], f"{probe_ms}ms vs {base_ms}ms")
         )

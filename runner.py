@@ -21,6 +21,8 @@ class ScanConfig:
     max_requests: int = 100
     block_status: set = field(default_factory=set)
     baseline: bool = True
+    control_samples: int = 1
+    rules: object = None
 
 
 def neutral_fields(fields):
@@ -65,7 +67,7 @@ def compare(row, baseline):
         return "not_collected"
     if baseline["status"] is None:
         return "unavailable"
-    if baseline["result"] != "no_block_signal":
+    if baseline["result"] != "no_block_signal" or baseline.get("_unstable"):
         return "baseline_inconclusive"
     if row["status"] is None or row["body_truncated"] or baseline["body_truncated"]:
         return "incomplete_sample"
@@ -74,19 +76,35 @@ def compare(row, baseline):
     return "different_sample"
 
 
-def planned_requests(corpus, baseline=True):
+def control_stability(samples):
+    """Run-to-run similarity of repeated controls, or ``None`` if not measurable.
+
+    Returns ``0.0`` when the samples disagree on status: such a control cannot
+    establish normal behavior at all.
+    """
+    first = samples[0]
+    if len(samples) < 2 or any(s["status"] is None or s["body_truncated"] for s in samples):
+        return None
+    if any(s["status"] != first["status"] for s in samples):
+        return 0.0
+    return round(min(rules.body_similarity(first["_body"], s["_body"]) for s in samples[1:]), 3)
+
+
+def planned_requests(corpus, baseline=True, control_samples=1):
     count, controls = 0, set()
     for category, payloads in corpus.items():
         for payload in payloads:
             for method, kwargs in deliveries(category, payload):
                 count += 1
                 controls.add(baseline_key(method, neutral_delivery(kwargs)))
-    return count + (len(controls) if baseline else 0)
+    return count + (len(controls) * control_samples if baseline else 0)
 
 
 def run_scan(config, corpus, on_row=None, cancel=None):
     cancel = cancel if cancel is not None else Event()
-    client = ProbeClient(config.timeout, config.interval, config.max_requests, cancel=cancel)
+    client = ProbeClient(
+        config.timeout, config.interval, config.max_requests, cancel=cancel, ruleset=config.rules
+    )
     rows, controls = [], {}
     started = time.monotonic()
 
@@ -115,18 +133,27 @@ def run_scan(config, corpus, on_row=None, cancel=None):
                         control = neutral_delivery(kwargs)
                         key = baseline_key(method, control)
                         if key not in controls:
-                            baseline = client.observe(
-                                config.url,
-                                "baseline",
-                                {"name": "neutral_control"},
-                                method,
-                                control,
-                                config.block_status,
-                                phase="baseline",
-                            )
-                            baseline["comparison"] = "control"
-                            controls[key] = baseline
-                            record(baseline)
+                            samples = []
+                            while len(samples) < config.control_samples and not (samples and done()):
+                                sample = client.observe(
+                                    config.url,
+                                    "baseline",
+                                    {"name": "neutral_control", "value": CONTROL},
+                                    method,
+                                    control,
+                                    config.block_status,
+                                    phase="baseline",
+                                )
+                                sample["comparison"] = "control"
+                                samples.append(sample)
+                            stability = control_stability(samples)
+                            for sample in samples:
+                                sample["control_stability"] = stability
+                                record(sample)
+                            samples[0]["_stability"] = stability
+                            # Controls that disagree on status establish nothing.
+                            samples[0]["_unstable"] = stability == 0.0
+                            controls[key] = samples[0]
                         baseline = controls[key]
                     if done():
                         break
@@ -139,6 +166,8 @@ def run_scan(config, corpus, on_row=None, cancel=None):
                             baseline,
                             body=row.get("_body"),
                             baseline_body=baseline.get("_body"),
+                            ruleset=config.rules,
+                            stability=baseline.get("_stability"),
                         )
                         row["similarity"] = similarity
                         merged = tuple(row.get("_signals") or ()) + extra
@@ -154,8 +183,8 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         # Drop transient, privacy-sensitive working fields before anything is
         # exported or returned. Response bodies never leave the process.
         for row in rows:
-            row.pop("_body", None)
-            row.pop("_signals", None)
+            for key in [key for key in row if key.startswith("_")]:
+                del row[key]
     reason = (
         "cancelled"
         if cancel.is_set()
@@ -169,9 +198,16 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         "rows": rows,
         "requests": client.count,
         "stop_reason": reason,
-        "planned": planned_requests(corpus, config.baseline),
+        "planned": planned_requests(corpus, config.baseline, config.control_samples),
         "elapsed_seconds": round(time.monotonic() - started, 2),
     }
+
+
+def csv_safe(value):
+    """Neutralize spreadsheet formula prefixes in exported text."""
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
 
 
 def csv_text(rows):
@@ -179,14 +215,5 @@ def csv_text(rows):
     writer = csv.DictWriter(buffer, fieldnames=("id", *FIELDS), extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        writer.writerow(
-            {
-                key: (
-                    "'" + value
-                    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
-                    else value
-                )
-                for key, value in row.items()
-            }
-        )
+        writer.writerow({key: csv_safe(value) for key, value in row.items()})
     return buffer.getvalue()

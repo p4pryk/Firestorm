@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.4.0 — Unreleased
+
+- Add `--control-samples N`: repeat each neutral control, record `control_stability`, and
+  require a probe to fall below the control's own noise floor before `body_divergence`
+  is raised. Controls that disagree on status make comparisons inconclusive.
+- Add `--rules FILE`: validated JSON with extra denial phrases and signal thresholds.
+- Add `--compare PREVIOUS.csv`: a changes panel listing deliveries whose status, result,
+  comparison or signals differ from an earlier run. No cause is inferred.
+- Add `--json PATH`, `--list-packs` and `--describe` (the last two send no requests).
+- Add a category × delivery coverage matrix to the report; label a status difference as
+  "different status" so a high body similarity is not misread.
+- Neutral controls now record their own signals, such as `reflected`.
+- Record terminal output only when `--save-terminal` is used.
+- Add CSV column `control_stability`.
+- Add 22 feature tests (86 total), including the live dashboard on a pseudo-terminal.
+
 ## 3.3.0 — Unreleased
 
 - Add a declarative observation rule engine (`rules.py`): additive, non-attributive
