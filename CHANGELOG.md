@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.3.0 — Unreleased
+
+- Add a declarative observation rule engine (`rules.py`): additive, non-attributive
+  signals for denial phrases, input reflection, auth challenges, `Retry-After`,
+  redirects, content-type shifts, body divergence vs the neutral control and latency
+  outliers. Every signal stays unconfirmed; `detect_blocked` keeps its exact contract.
+- Record a bounded, behavioral header set (no `Server`/vendor values — no fingerprinting).
+- Compute a body-similarity ratio against each neutral control, in-process only; response
+  bodies are still never exported.
+- Add CSV columns `content_type_class`, `signals` and `similarity`.
+- Redesign the console: a full-screen live dashboard (counters, rolling feed, spinner)
+  during interactive runs, and a rich report — run-summary cards, an observation
+  distribution bar chart, a latency panel with a per-probe sparkline, a signals summary
+  and a glyph-and-badge evidence table. `--plain` and SVG recording are preserved.
+- Add 15 rule-engine and privacy regression tests (64 total) and refresh all recordings.
+
+Vendor names remain informational, never a block signal; HTTP observations still never
+measure WAF strength or confirm exploits.
+
+
 ## 3.2.0 — Unreleased
 
 - Add 14 source-linked parser probes: six JSON, four XML and four repeated-parameter inputs.

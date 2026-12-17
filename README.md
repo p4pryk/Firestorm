@@ -4,9 +4,13 @@
 inputs, compare each delivery with a neutral control, and inspect the evidence.
 HTTP status codes are observations, not proof of an exploit or a WAF block.
 
-Firestorm stays in your terminal: an ASCII wordmark, live request progress,
-color-coded observations, neutral controls and a per-delivery evidence table.
-No web UI, hosted service, API key or AI integration is required.
+Firestorm stays in your terminal and makes the evidence easy to read: a gradient
+ASCII wordmark, a full-screen **live dashboard** while it runs (observation counters,
+a rolling feed and a spinner), then a rich report — run-summary cards, an **observation
+distribution bar chart**, a **latency panel with a per-probe sparkline**, a signals
+summary and a glyph-and-badge evidence table with neutral-control comparison. No web UI,
+hosted service, API key or AI integration is required; `--plain` and SVG recording stay
+available for logs and screenshots.
 
 [Quick start](#install-and-try-it) · [Console preview](#console-preview) ·
 [Probe packs](#focused-probe-packs) · [Results](#read-the-observations) ·
@@ -16,11 +20,13 @@ No web UI, hosted service, API key or AI integration is required.
 
 ### Response map: signals, redirects and a controlled stop
 
-![Actual Firestorm console: gradient ASCII wordmark, live progress, summary and HTTP observation table](docs/images/terminal.png)
+![Actual Firestorm console: gradient ASCII wordmark, run-summary cards, observation distribution bar chart, latency sparkline, signals panel and a glyph-coded evidence table](docs/images/terminal.png)
 
 This actual local run sends **25 requests: 3 neutral controls + 22 probe deliveries**.
 It stops on HTTP 429. The six block signals remain unconfirmed; HTTP 200, 403,
-418, 302 and 503 are recorded as distinct observations rather than a WAF score.
+418, 302 and 503 are recorded as distinct observations rather than a WAF score. The
+distribution chart, latency sparkline and per-row signal badges are all views of the
+same evidence, never a verdict.
 [Full-size screenshot](docs/images/terminal.png) ·
 [Terminal SVG](docs/images/terminal.svg) · [Transcript](examples/demo.txt) ·
 [CSV evidence](examples/demo-results.csv)
@@ -188,6 +194,29 @@ keywords alone are not block signals. There is no WAF strength score or product
 fingerprinting. Correlate observations with independent WAF logs, application
 instrumentation and separate authorized validation before making a security claim.
 
+### Additive signals
+
+Alongside the single `result`, each row carries a `signals` column: zero or more
+**additive observations** from the rule engine in [rules.py](rules.py). They add
+context; they never upgrade a row to a confirmed block or exploit. All thresholds and
+phrase lists live in that one small, auditable file.
+
+| Signal | What was observed |
+|---|---|
+| `denial_phrase` / `configured_status` | A curated interstitial phrase, or a status you passed to `--block-status`. Application text and reflection produce the same thing. |
+| `reflected` | The probe's longest marker token (≥ 6 chars) appears in the sampled body. Reflection, logging echo or a static page can all explain it. |
+| `auth_challenge` | HTTP 401/403/406, or a `WWW-Authenticate` header. Authentication, not necessarily filtering. |
+| `retry_after` / `rate_limit` | A `Retry-After` header, or HTTP 429. Source unknown. |
+| `redirect` | HTTP 3xx; `Location` noted, never followed. |
+| `content_type_shift` | The response content-type family differs from the neutral control's (e.g. `html → json`). |
+| `body_divergence` | The sampled body is below a `0.90` similarity ratio against the neutral control. Dynamic content, reflection and validation all cause divergence. |
+| `latency_outlier` | A delivery ≥ 300 ms that is ≥ 3× its control's time. Timing, not attribution. |
+| `vendor_string` | A vendor name appears in the body. **Informational only — explicitly not a block signal.** |
+
+Header inspection is behavioral and bounded: only `Location`, `WWW-Authenticate`,
+`Retry-After` and `Content-Type` are read. `Server` and other vendor-identifying
+headers are never captured, so the tool does not drift into product fingerprinting.
+
 ## Neutral controls and comparison
 
 By default, Firestorm sends a harmless `firestorm-control` input once per delivery
@@ -206,6 +235,11 @@ appear as `phase=baseline` rows in both the table and CSV.
 | `incomplete_sample` | Missing or truncated response data; no complete match is claimed. |
 | `unavailable` | The neutral control did not return HTTP headers. |
 | `not_collected` | Controls were disabled (`--no-baseline`) or delivery was unsupported. |
+
+A `different_sample` row also records a `similarity` ratio (0–1) from a bounded
+SequenceMatcher comparison of the two body samples, computed in-process only — the
+bodies themselves are never retained or exported. The report shows it as a percentage
+next to the comparison, and a ratio below `0.90` raises the `body_divergence` signal.
 
 One control does not measure stability over time. Differences are not normalized
 for timestamps, nonces, ordering or reflected input. Similarity is not proof of
@@ -274,7 +308,8 @@ and can remove meaningful variations from extra imports.
 
 CSV includes row ID, phase, category, name, method, status, result, reason,
 confirmation, elapsed milliseconds, sampled byte count, truncation flag, sample
-SHA-256, baseline status/result and comparison. Response bodies, cookies, payload
+SHA-256, baseline status/result, comparison, content-type class, the additive
+`signals` list and the baseline `similarity` ratio. Response bodies, cookies, payload
 values and redirect locations are not exported. A hash permits sample correlation;
 it is not a redaction or anonymization guarantee. Keep operator-supplied labels free
 of secrets. Spreadsheet formula prefixes are neutralized.
@@ -295,10 +330,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**49 test cases pass locally on Python 3.10.18 and 3.14.2.** The suite includes
+**64 test cases pass locally on Python 3.10.18 and 3.14.2.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
-[tests/test_runner.py](tests/test_runner.py), and **12 research regression cases** in
-[tests/test_research_packs.py](tests/test_research_packs.py).
+[tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
+[tests/test_research_packs.py](tests/test_research_packs.py), and **15 rule-engine and
+privacy cases** in [tests/test_rules.py](tests/test_rules.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
 
@@ -314,6 +350,12 @@ byte preservation, duplicate-member order, escaped keys/values, invalid JSON,
 XML text equivalence and DTD refusal, repeated query/form ordering, neutral-control
 shape, invalid metadata, import preservation, default-pack scheduling and the CLI.
 The full default pack fits the 100-request budget: **59 scheduled requests**.
+
+The 15 rule-engine cases check that `detect_blocked` stays byte-for-byte compatible with
+the new classifier, that denial phrases, reflection, header, content-type, divergence and
+latency signals fire under the right conditions (and not otherwise), that vendor strings
+stay informational, and that response bodies and working signal objects never leave the
+scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
 custom statuses, redirects, timeouts, pacing, rate-limit stops, delivery methods,

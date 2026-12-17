@@ -1,5 +1,5 @@
-$ python main.py --url http://127.0.0.1:62773/ --pack demo --block-status 418 --interval 0.05 --csv examples/demo-results.csv --save-terminal docs/images/terminal.svg
-╭─ FIRESTORM / 3.2.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+$ python main.py --url http://127.0.0.1:46593/ --pack demo --block-status 418 --interval 0.05 --csv examples/demo-results.csv --save-terminal docs/images/terminal.svg
+╭─ FIRESTORM / 3.3.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │                                         ______________  _____________________  ____  __  ___                                     │
 │                                        / ____/  _/ __ \/ ____/ ___/_  __/ __ \/ __ \/  |/  /                                     │
@@ -8,52 +8,72 @@ $ python main.py --url http://127.0.0.1:62773/ --pack demo --block-status 418 --
 │                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
 │                                                                                                                                  │
 ╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
-Endpoint http://127.0.0.1:62773/
-Budget 100 · Interval 0.05s · Timeout 5s · Redirects off
-Neutral controls share the request budget. Every observation remains unconfirmed.
-
-Observing ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━     93% 25/27 requests 0:00:01
-RATE LIMITED  /  25 requests  /  1.30s
+Endpoint http://127.0.0.1:46593/
+Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
+  RATE LIMITED   ·   25 requests   ·   1.20s
 Selected inputs or deliveries may remain untested.
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+
+╭─ RUN SUMMARY ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
-│  PROBE ROWS                      BLOCK SIGNALS                   SAME AS CONTROL                CONTROLS                         │
-│  22                              6                               3                              3                                │
+│        PROBES               CONTROLS           BLOCK SIGNALS         DIVERGENCES           REFLECTED              ELAPSED        │
+│          22                     3                    6                    19                   3                   1.20s         │
 │                                                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ OBSERVATION DISTRIBUTION ──────────────────────────────────────────────────╮ ╭─ LATENCY  /  PER-PROBE SPARKLINE ────────────────╮
+│                                                                             │ │                                                  │
+│  ⚑ block_signal    ████████████████████████████████████████████   6    27%  │ │      MIN       MEDIAN       P95         MAX      │
+│  · no_block_signal ████████████████████████████████████████████   6    27%  │ │      1ms         2ms        2ms         3ms      │
+│  ↪ redirect        ██████████████████████                         3    14%  │ │                                                  │
+│  ? ambiguous       ██████████████████████                         3    14%  │ │              ▄▁▄▁▁▄▄▄▁▁▁█▄▄▄▄▄▄▁▁▁▁              │
+│  ⨯ rate_limited    ███████▍                                       1     5%  │ │                                                  │
+│  ✖ server_error    ██████████████████████                         3    14%  │ ╰──────────────────────────────────────────────────╯
+│                                                                             │ ╭─ SIGNALS OBSERVED  (unconfirmed) ────────────────╮
+╰─────────────────────────────────────────────────────────────────────────────╯ │                                                  │
+                                                                                │  ● body divergence                           19  │
+                                                                                │  ● auth challenge                             3  │
+                                                                                │  ● denial phrase                              3  │
+                                                                                │  ● configured status                          3  │
+                                                                                │  ● redirect                                   3  │
+                                                                                │  ● input reflected                            3  │
+                                                                                │  ● server error                               3  │
+                                                                                │  ● vendor string                              3  │
+                                                                                │  ● rate limited                               1  │
+                                                                                │  ● retry-after                                1  │
+                                                                                │                                                  │
+                                                                                ╰──────────────────────────────────────────────────╯
                                                                                                                                     
-  PHASE / PROBE                          DELIVERY            HTTP        OBSERVATION                   BASELINE                     
+   #   PHASE / PROBE      DELIVERY    HTTP    OBSERVATION         BASELINE                SIGNALS                                   
  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
-  control / neutral                      GET+Query           200         no_block_signal               neutral control              
-  normal_response                        GET+Query           200         no_block_signal               same sample                  
-  control / neutral                      POST+Form           200         no_block_signal               neutral control              
-  normal_response                        POST+Form           200         no_block_signal               same sample                  
-  control / neutral                      POST+JSON           200         no_block_signal               neutral control              
-  normal_response                        POST+JSON           200         no_block_signal               same sample                  
-  ambiguous_denial                       GET+Query           403         ambiguous                     different sample             
-  ambiguous_denial                       POST+Form           403         ambiguous                     different sample             
-  ambiguous_denial                       POST+JSON           403         ambiguous                     different sample             
-  body_denial_signal                     GET+Query           200         block_signal                  different sample             
-  body_denial_signal                     POST+Form           200         block_signal                  different sample             
-  body_denial_signal                     POST+JSON           200         block_signal                  different sample             
-  custom_status_signal                   GET+Query           418         block_signal                  different sample             
-  custom_status_signal                   POST+Form           418         block_signal                  different sample             
-  custom_status_signal                   POST+JSON           418         block_signal                  different sample             
-  unfollowed_redirect                    GET+Query           302         redirect                      different sample             
-  unfollowed_redirect                    POST+Form           302         redirect                      different sample             
-  unfollowed_redirect                    POST+JSON           302         redirect                      different sample             
-  server_error                           GET+Query           503         server_error                  different sample             
-  server_error                           POST+Form           503         server_error                  different sample             
-  server_error                           POST+JSON           503         server_error                  different sample             
-  vendor_name_only                       GET+Query           200         no_block_signal               different sample             
-  vendor_name_only                       POST+Form           200         no_block_signal               different sample             
-  vendor_name_only                       POST+JSON           200         no_block_signal               different sample             
-  rate_limit_stop                        GET+Query           429         rate_limited                  different sample             
+   1   neutral control    GET+Query   ● 200   · no_block_signal   neutral control         —                                         
+   2   normal_response    GET+Query   ● 200   · no_block_signal   same sample  100%       —                                         
+   3   neutral control    POST+Form   ● 200   · no_block_signal   neutral control         —                                         
+   4   normal_response    POST+Form   ● 200   · no_block_signal   same sample  100%       —                                         
+   5   neutral control    POST+JSON   ● 200   · no_block_signal   neutral control         —                                         
+   6   normal_response    POST+JSON   ● 200   · no_block_signal   same sample  100%       —                                         
+   7   ambiguous_denial   GET+Query   ◆ 403   ? ambiguous         different sample  29%   auth challenge body divergence            
+   8   ambiguous_denial   POST+Form   ◆ 403   ? ambiguous         different sample  29%   auth challenge body divergence            
+   9   ambiguous_denial   POST+JSON   ◆ 403   ? ambiguous         different sample  29%   auth challenge body divergence            
+  10   body_denial_sig…   GET+Query   ● 200   ⚑ block_signal      different sample  27%   denial phrase body divergence             
+  11   body_denial_sig…   POST+Form   ● 200   ⚑ block_signal      different sample  27%   denial phrase body divergence             
+  12   body_denial_sig…   POST+JSON   ● 200   ⚑ block_signal      different sample  27%   denial phrase body divergence             
+  13   custom_status_s…   GET+Query   ◆ 418   ⚑ block_signal      different sample  40%   configured status body divergence         
+  14   custom_status_s…   POST+Form   ◆ 418   ⚑ block_signal      different sample  40%   configured status body divergence         
+  15   custom_status_s…   POST+JSON   ◆ 418   ⚑ block_signal      different sample  40%   configured status body divergence         
+  16   unfollowed_redi…   GET+Query   ↪ 302   ↪ redirect          different sample  9%    redirect input reflected body divergence  
+  17   unfollowed_redi…   POST+Form   ↪ 302   ↪ redirect          different sample  9%    redirect input reflected body divergence  
+  18   unfollowed_redi…   POST+JSON   ↪ 302   ↪ redirect          different sample  9%    redirect input reflected body divergence  
+  19   server_error       GET+Query   ✖ 503   ✖ server_error      different sample  13%   server error body divergence              
+  20   server_error       POST+Form   ✖ 503   ✖ server_error      different sample  13%   server error body divergence              
+  21   server_error       POST+JSON   ✖ 503   ✖ server_error      different sample  13%   server error body divergence              
+  22   vendor_name_only   GET+Query   ● 200   · no_block_signal   different sample  27%   vendor string body divergence             
+  23   vendor_name_only   POST+Form   ● 200   · no_block_signal   different sample  27%   vendor string body divergence             
+  24   vendor_name_only   POST+JSON   ● 200   · no_block_signal   different sample  27%   vendor string body divergence             
+  25   rate_limit_stop    GET+Query   ⨯ 429   ⨯ rate_limited      different sample  14%   rate limited retry-after body divergence  
                                                                                                                                     
 ╭─ EVIDENCE BOUNDARY ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ UNCONFIRMED  HTTP status, denial text and baseline differences are observations.                                                 │
-│ Confirmed WAF blocks: not measured. Confirmed exploits: not measured.                                                            │
-│ No effectiveness score: HTTP observations cannot measure WAF strength.                                                           │
+│  UNCONFIRMED  HTTP status, denial text, reflection, header and baseline differences are observations.                            │
+│  Confirmed WAF blocks: not measured.   Confirmed exploits: not measured.                                                         │
+│  No effectiveness score: HTTP observations cannot measure WAF strength.                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 CSV saved: examples/demo-results.csv
 

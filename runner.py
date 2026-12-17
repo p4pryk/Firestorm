@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 from threading import Event
 
+import rules
 from engine import FIELDS, ProbeClient, deliveries, send_payload
 
 CONTROL = "firestorm-control"
@@ -133,6 +134,16 @@ def run_scan(config, corpus, on_row=None, cancel=None):
                     row["comparison"] = compare(row, baseline)
                     if baseline:
                         row.update(baseline_status=baseline["status"], baseline_result=baseline["result"])
+                        similarity, extra = rules.comparison_signals(
+                            row,
+                            baseline,
+                            body=row.get("_body"),
+                            baseline_body=baseline.get("_body"),
+                        )
+                        row["similarity"] = similarity
+                        merged = tuple(row.get("_signals") or ()) + extra
+                        row["_signals"] = merged
+                        row["signals"] = ";".join(signal.code for signal in merged)
                     record(row)
             if done():
                 break
@@ -140,6 +151,11 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         cancel.set()
     finally:
         client.close()
+        # Drop transient, privacy-sensitive working fields before anything is
+        # exported or returned. Response bodies never leave the process.
+        for row in rows:
+            row.pop("_body", None)
+            row.pop("_signals", None)
     reason = (
         "cancelled"
         if cancel.is_set()

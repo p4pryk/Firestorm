@@ -7,7 +7,12 @@ from urllib.parse import urlsplit
 
 import requests
 
-VERSION = "3.2.0"
+import rules
+
+VERSION = "3.3.0"
+# Response headers worth recording. Behavioral only: no Server/Via vendor values
+# are captured, so the tool never drifts into product fingerprinting.
+OBSERVED_HEADERS = ("location", "www-authenticate", "retry-after", "content-type")
 RESULTS = (
     "block_signal",
     "no_block_signal",
@@ -34,28 +39,21 @@ FIELDS = (
     "baseline_status",
     "baseline_result",
     "comparison",
+    "content_type_class",
+    "signals",
+    "similarity",
 )
 BODY_LIMIT = 65536
 
 
 def detect_blocked(status_code, body, custom_block_status=None):
-    """Return observations only. Neither HTTP status nor text proves WAF action."""
-    if status_code == 429:
-        return "rate_limited", "HTTP 429; source unknown; run stopped"
-    if 500 <= status_code <= 599:
-        return "server_error", f"HTTP {status_code}; server or intermediary error"
-    if 300 <= status_code <= 399:
-        return "redirect", f"HTTP {status_code}; redirect not followed"
-    if status_code in (custom_block_status or set()):
-        return "block_signal", f"configured HTTP {status_code}; WAF attribution unconfirmed"
-    # Require a denial phrase, not a vendor name or an echoed attack keyword.
-    if "request blocked" in body.lower() or "the requested url was rejected" in body.lower():
-        return "block_signal", "denial phrase in response; may be application text or reflection"
-    if status_code in {401, 403, 406}:
-        return "ambiguous", f"HTTP {status_code}; authentication, application or filtering possible"
-    if 200 <= status_code <= 299:
-        return "no_block_signal", f"HTTP {status_code}; processing and exploit success unknown"
-    return "ambiguous", f"HTTP {status_code}; insufficient attribution evidence"
+    """Return observations only. Neither HTTP status nor text proves WAF action.
+
+    Thin, byte-for-byte compatible wrapper over :func:`rules.classify`; the signal
+    list is discarded here so existing callers keep the ``(result, reason)`` shape.
+    """
+    result, reason, _ = rules.classify(status_code, body, custom_block_status)
+    return result, reason
 
 
 def validate_target(url, allow_remote=False):
@@ -112,7 +110,11 @@ class ProbeClient:
             body_truncated=False,
             phase=phase,
             comparison="not_collected",
+            content_type_class="none",
+            signals="",
         )
+        row["_signals"] = ()
+        row["_body"] = ""
         if self.stopped or self.count >= self.max_requests:
             row.update(result="skipped", reason="rate limit stop or request budget exhausted")
             return row
@@ -136,6 +138,12 @@ class ProbeClient:
                 row["status"] = response.status_code
                 if response.status_code == 429:
                     self.stopped = True
+                headers = {
+                    key: response.headers[key]
+                    for key in OBSERVED_HEADERS
+                    if key in response.headers
+                }
+                row["content_type_class"] = rules.content_type_class(headers.get("content-type"))
                 # Limit decompressed bytes and total body-read duration.
                 sample = bytearray()
                 for chunk in response.iter_content(chunk_size=4096):
@@ -146,13 +154,26 @@ class ProbeClient:
                 row["body_bytes_sampled"] = len(sample)
                 row["sample_sha256"] = hashlib.sha256(sample).hexdigest()
                 body = sample.decode("utf-8", errors="replace")
-                row["result"], row["reason"] = detect_blocked(response.status_code, body, custom_block_status)
+                row["_body"] = body
+                row["result"], row["reason"], signals = rules.classify(
+                    response.status_code,
+                    body,
+                    custom_block_status,
+                    headers=headers,
+                    probe_value=str(payload.get("value", "")),
+                )
+                row["_signals"] = signals
+                row["signals"] = ";".join(signal.code for signal in signals)
         except (requests.RequestException, UnicodeError, ValueError) as exc:
             # Keep HTTP evidence when headers arrived but body transfer failed.
             if row["status"] is not None:
-                row["result"], row["reason"] = detect_blocked(row["status"], "", custom_block_status)
+                row["result"], row["reason"], signals = rules.classify(
+                    row["status"], "", custom_block_status
+                )
                 row["reason"] += f"; body read failed ({type(exc).__name__})"
                 row["body_truncated"] = True
+                row["_signals"] = signals
+                row["signals"] = ";".join(signal.code for signal in signals)
             else:
                 row.update(result="transport_error", reason=type(exc).__name__)
         row["elapsed_ms"] = round((time.monotonic() - self.last_start) * 1000)
