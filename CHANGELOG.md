@@ -1,5 +1,61 @@
 # Changelog
 
+## 3.6.0 — Unreleased
+
+- Package the tool: modules move into a `firestorm/` package with `probe_packs.json` as
+  package data, `pip install .` provides a `firestorm` command, and `python -m firestorm`
+  works. `python main.py` remains as a launcher in the checkout.
+- Add `--version`.
+- CI installs the package and runs the installed command outside the checkout.
+
+Breaking for importers: `import engine`, `import runner` and similar become
+`from firestorm import engine`. `main.py` still re-exports the names it exposed before.
+
+## 3.5.0 — Unreleased
+
+- Add `--dry-run`: print the exact request order and where the budget cuts it; nothing is sent.
+- Add `--probe GLOB` and `--delivery NAME` filters; controls follow the remaining deliveries.
+- Add `--table all|notable|none` to shorten the printed evidence on large runs.
+- Add `--markdown PATH`: a summary with counts, changes and notable rows.
+- Add `--fail-on-change`: exit 3 when `--compare` finds a difference (exit 1 takes precedence).
+- Add 9 workflow tests (95 total).
+
+## 3.4.0 — Unreleased
+
+- Add `--control-samples N`: repeat each neutral control, record `control_stability`, and
+  require a probe to fall below the control's own noise floor before `body_divergence`
+  is raised. Controls that disagree on status make comparisons inconclusive.
+- Add `--rules FILE`: validated JSON with extra denial phrases and signal thresholds.
+- Add `--compare PREVIOUS.csv`: a changes panel listing deliveries whose status, result,
+  comparison or signals differ from an earlier run. No cause is inferred.
+- Add `--json PATH`, `--list-packs` and `--describe` (the last two send no requests).
+- Add a category × delivery coverage matrix to the report; label a status difference as
+  "different status" so a high body similarity is not misread.
+- Neutral controls now record their own signals, such as `reflected`.
+- Record terminal output only when `--save-terminal` is used.
+- Add CSV column `control_stability`.
+- Add 22 feature tests (86 total), including the live dashboard on a pseudo-terminal.
+
+## 3.3.0 — Unreleased
+
+- Add a declarative observation rule engine (`rules.py`): additive, non-attributive
+  signals for denial phrases, input reflection, auth challenges, `Retry-After`,
+  redirects, content-type shifts, body divergence vs the neutral control and latency
+  outliers. Every signal stays unconfirmed; `detect_blocked` keeps its exact contract.
+- Record a bounded, behavioral header set (no `Server`/vendor values — no fingerprinting).
+- Compute a body-similarity ratio against each neutral control, in-process only; response
+  bodies are still never exported.
+- Add CSV columns `content_type_class`, `signals` and `similarity`.
+- Redesign the console: a full-screen live dashboard (counters, rolling feed, spinner)
+  during interactive runs, and a rich report — run-summary cards, an observation
+  distribution bar chart, a latency panel with a per-probe sparkline, a signals summary
+  and a glyph-and-badge evidence table. `--plain` and SVG recording are preserved.
+- Add 15 rule-engine and privacy regression tests (64 total) and refresh all recordings.
+
+Vendor names remain informational, never a block signal; HTTP observations still never
+measure WAF strength or confirm exploits.
+
+
 ## 3.2.0 — Unreleased
 
 - Add 14 source-linked parser probes: six JSON, four XML and four repeated-parameter inputs.

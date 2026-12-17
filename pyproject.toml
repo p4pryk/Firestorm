@@ -1,3 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "firestorm-observatory"
+dynamic = ["version"]
+description = "Console response observatory for authorized HTTP labs: observations, not verdicts."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Patryk Skowron" }]
+dependencies = ["requests>=2.33.0", "rich>=15.0.0"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+
+[project.urls]
+Repository = "https://github.com/p4pryk/Firestorm"
+Changelog = "https://github.com/p4pryk/Firestorm/blob/main/CHANGELOG.md"
+
+[project.scripts]
+firestorm = "firestorm.cli:main"
+
+[tool.setuptools]
+packages = ["firestorm"]
+
+[tool.setuptools.dynamic]
+version = { attr = "firestorm.__version__" }
+
+[tool.setuptools.package-data]
+firestorm = ["probe_packs.json"]
+
 [tool.ruff]
 target-version = "py310"
 line-length = 110

@@ -1,5 +1,5 @@
-$ python main.py --url http://127.0.0.1:62773/boundary --pack boundaries --block-status 418 --interval 0.05 --csv examples/boundaries-results.csv --save-terminal docs/images/boundaries.svg
-╭─ FIRESTORM / 3.2.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+$ python main.py --url http://127.0.0.1:37137/boundary --pack boundaries --block-status 418 --interval 0.05 --csv examples/boundaries-results.csv --save-terminal docs/images/boundaries.svg
+╭─ FIRESTORM / 3.6.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │                                         ______________  _____________________  ____  __  ___                                     │
 │                                        / ____/  _/ __ \/ ____/ ___/_  __/ __ \/ __ \/  |/  /                                     │
@@ -8,38 +8,53 @@ $ python main.py --url http://127.0.0.1:62773/boundary --pack boundaries --block
 │                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
 │                                                                                                                                  │
 ╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
-Endpoint http://127.0.0.1:62773/boundary
-Budget 100 · Interval 0.05s · Timeout 5s · Redirects off
-Neutral controls share the request budget. Every observation remains unconfirmed.
+Endpoint http://127.0.0.1:37137/boundary
+Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
+  COMPLETED   ·   12 requests   ·   0.56s
 
-Observing ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100% 12/12 requests 0:00:00
-COMPLETED  /  12 requests  /  0.60s
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭─ RUN SUMMARY ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
-│  PROBE ROWS                      BLOCK SIGNALS                   SAME AS CONTROL                CONTROLS                         │
-│  8                               0                               0                              4                                │
+│        PROBES               CONTROLS           BLOCK SIGNALS         DIVERGENCES           REFLECTED              ELAPSED        │
+│           8                     4                    0                    0                    0                   0.56s         │
+│                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ OBSERVATION DISTRIBUTION ──────────────────────────────────────────────────╮ ╭─ LATENCY  /  PER-PROBE SPARKLINE ────────────────╮
+│                                                                             │ │                                                  │
+│  ? ambiguous   ████████████████████████████████████████████       8   100%  │ │      MIN       MEDIAN       P95         MAX      │
+│                                                                             │ │      2ms         2ms        3ms         3ms      │
+╰─────────────────────────────────────────────────────────────────────────────╯ │                                                  │
+                                                                                │                     █▁▁███▁▁                     │
+                                                                                │                                                  │
+                                                                                ╰──────────────────────────────────────────────────╯
+                                                                                ╭──────────────────── SIGNALS ─────────────────────╮
+                                                                                │ No additional signals observed.                  │
+                                                                                ╰──────────────────────────────────────────────────╯
+╭─ COVERAGE MATRIX  /  CATEGORY × DELIVERY ────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│    CATEGORY                          GET+Query                      POST+Form                      POST+JSON                     │
+│    boundaries                        ?2                             ?2                             ?4                            │
 │                                                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                                                     
-  PHASE / PROBE                           DELIVERY            HTTP       OBSERVATION                   BASELINE                     
+   #   PHASE / PROBE           DELIVERY    HTTP    OBSERVATION         BASELINE                 SIGNALS                             
  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
-  control / neutral                       GET+Query           200        no_block_signal               neutral control              
-  delimiter_marker                        GET+Query           400        ambiguous                     different sample             
-  control / neutral                       POST+Form           200        no_block_signal               neutral control              
-  delimiter_marker                        POST+Form           400        ambiguous                     different sample             
-  control / neutral                       POST+JSON           200        no_block_signal               neutral control              
-  delimiter_marker                        POST+JSON           400        ambiguous                     different sample             
-  control / neutral                       POST+JSON           200        no_block_signal               neutral control              
-  json_null_marker                        POST+JSON           422        ambiguous                     different sample             
-  json_array_marker                       POST+JSON           422        ambiguous                     different sample             
-  bounded_length_marker                   GET+Query           413        ambiguous                     different sample             
-  bounded_length_marker                   POST+Form           413        ambiguous                     different sample             
-  bounded_length_marker                   POST+JSON           413        ambiguous                     different sample             
+   1   neutral control         GET+Query   ● 200   · no_block_signal   neutral control          —                                   
+   2   delimiter_marker        GET+Query   ◆ 400   ? ambiguous         different status  100%   —                                   
+   3   neutral control         POST+Form   ● 200   · no_block_signal   neutral control          —                                   
+   4   delimiter_marker        POST+Form   ◆ 400   ? ambiguous         different status  100%   —                                   
+   5   neutral control         POST+JSON   ● 200   · no_block_signal   neutral control          —                                   
+   6   delimiter_marker        POST+JSON   ◆ 400   ? ambiguous         different status  100%   —                                   
+   7   neutral control         POST+JSON   ● 200   · no_block_signal   neutral control          —                                   
+   8   json_null_marker        POST+JSON   ◆ 422   ? ambiguous         different status  100%   —                                   
+   9   json_array_marker       POST+JSON   ◆ 422   ? ambiguous         different status  100%   —                                   
+  10   bounded_length_marker   GET+Query   ◆ 413   ? ambiguous         different status  100%   —                                   
+  11   bounded_length_marker   POST+Form   ◆ 413   ? ambiguous         different status  100%   —                                   
+  12   bounded_length_marker   POST+JSON   ◆ 413   ? ambiguous         different status  100%   —                                   
                                                                                                                                     
 ╭─ EVIDENCE BOUNDARY ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ UNCONFIRMED  HTTP status, denial text and baseline differences are observations.                                                 │
-│ Confirmed WAF blocks: not measured. Confirmed exploits: not measured.                                                            │
-│ No effectiveness score: HTTP observations cannot measure WAF strength.                                                           │
+│  UNCONFIRMED  HTTP status, denial text, reflection, header and baseline differences are observations.                            │
+│  Confirmed WAF blocks: not measured.   Confirmed exploits: not measured.                                                         │
+│  No effectiveness score: HTTP observations cannot measure WAF strength.                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 CSV saved: examples/boundaries-results.csv
 

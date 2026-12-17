@@ -4,9 +4,15 @@
 inputs, compare each delivery with a neutral control, and inspect the evidence.
 HTTP status codes are observations, not proof of an exploit or a WAF block.
 
-Firestorm stays in your terminal: an ASCII wordmark, live request progress,
-color-coded observations, neutral controls and a per-delivery evidence table.
-No web UI, hosted service, API key or AI integration is required.
+Firestorm stays in your terminal and makes the evidence easy to read: a gradient
+ASCII wordmark, a full-screen **live dashboard** while it runs (observation counters,
+a rolling feed and a spinner), then a rich report — run-summary cards, an **observation
+distribution bar chart**, a **latency panel with a per-probe sparkline**, a signals
+summary, a **category × delivery coverage matrix** and a glyph-and-badge evidence table
+with neutral-control comparison. Point it at an earlier CSV and it also shows **what
+changed since that run**. No web UI,
+hosted service, API key or AI integration is required; `--plain` and SVG recording stay
+available for logs and screenshots.
 
 [Quick start](#install-and-try-it) · [Console preview](#console-preview) ·
 [Probe packs](#focused-probe-packs) · [Results](#read-the-observations) ·
@@ -16,11 +22,13 @@ No web UI, hosted service, API key or AI integration is required.
 
 ### Response map: signals, redirects and a controlled stop
 
-![Actual Firestorm console: gradient ASCII wordmark, live progress, summary and HTTP observation table](docs/images/terminal.png)
+![Actual Firestorm console: gradient ASCII wordmark, run-summary cards, observation distribution bar chart, latency sparkline, signals panel and a glyph-coded evidence table](docs/images/terminal.png)
 
 This actual local run sends **25 requests: 3 neutral controls + 22 probe deliveries**.
 It stops on HTTP 429. The six block signals remain unconfirmed; HTTP 200, 403,
-418, 302 and 503 are recorded as distinct observations rather than a WAF score.
+418, 302 and 503 are recorded as distinct observations rather than a WAF score. The
+distribution chart, latency sparkline and per-row signal badges are all views of the
+same evidence, never a verdict.
 [Full-size screenshot](docs/images/terminal.png) ·
 [Terminal SVG](docs/images/terminal.svg) · [Transcript](examples/demo.txt) ·
 [CSV evidence](examples/demo-results.csv)
@@ -36,20 +44,34 @@ from the controls as **ambiguous**, without claiming a confirmed WAF block.
 [Terminal SVG](docs/images/boundaries.svg) ·
 [Transcript](examples/boundaries-demo.txt) · [CSV evidence](examples/boundaries-results.csv)
 
-Both screenshots show real local fixture runs. The PNGs were rasterized from the
+### Run comparison: what changed since last time
+
+![Actual Firestorm console: the same demo run compared with an earlier CSV, listing three deliveries whose result changed](docs/images/compare.png)
+
+The same demo pack, run again without `--block-status 418` and compared with the first
+run's CSV. Three deliveries changed from `block_signal` to `ambiguous`. Firestorm
+reports the difference and does not guess its cause.
+[Full-size screenshot](docs/images/compare.png) ·
+[Terminal SVG](docs/images/compare.svg) · [Transcript](examples/compare-demo.txt) ·
+[Markdown report](examples/compare-report.md)
+
+All screenshots show real local fixture runs. The PNGs were rasterized from the
 actual terminal SVG recordings, not assembled as mockups. See the quick start below
 to reproduce them.
 
 ## Install and try it
 
-Requires Python 3.10+. Runtime dependencies are Requests and Rich.
+Requires Python 3.10+. Runtime dependencies are Requests and Rich. Installing the
+checkout gives you a `firestorm` command; `python -m firestorm` and, inside the checkout,
+`python main.py` run the same program, and the examples below use the last form. The
+package is installed from source and is not published to a package index.
 
 ```sh
 git clone https://github.com/p4pryk/Firestorm.git
 cd Firestorm
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install .
 python -m unittest discover -v
 ```
 
@@ -68,7 +90,7 @@ python main.py --url http://127.0.0.1:8765/ --pack demo \
 
 The demo intentionally returns **exit 1** because it includes 503 and 429.
 See the actual [transcript](examples/demo.txt) and [CSV](examples/demo-results.csv).
-Generate the three documented local runs and their original terminal SVG recordings:
+Generate the four documented local runs and their original terminal SVG recordings:
 
 ```sh
 python -m examples.record_demo
@@ -84,7 +106,7 @@ screenshots use 132 columns; ordinary 80-column output was also checked.
 The default `--pack core` contains **26 reviewed inputs**, grouped into six
 small packs. The 14 research additions can also be selected together with
 `--pack research`. Each entry has a goal, delivery metadata, possible side effects and
-a controlled local fixture scenario in [probe_packs.json](probe_packs.json).
+a controlled local fixture scenario in [firestorm/probe_packs.json](firestorm/probe_packs.json).
 
 | Pack | Inputs | What it observes | Local fixture endpoint |
 |---|---:|---|---|
@@ -98,6 +120,13 @@ a controlled local fixture scenario in [probe_packs.json](probe_packs.json).
 | `demo` | 8 | Canned 200/403/418/302/503/429 responses and vendor-name false positives | `/` |
 | `legacy` | 766 | Opt-in legacy corpus after exact per-category name/value/delivery deduplication | Disposable labs only |
 
+Browse the packs offline before sending anything. Neither command opens a connection:
+
+```sh
+python main.py --list-packs                    # packs, input counts, planned requests
+python main.py --describe --pack reflection    # every input: delivery, goal, side effects
+```
+
 The reviewed packs avoid external callbacks, destructive commands, resource
 flooding and authentication impersonation. Template-like markers may still be
 interpreted by an application. Read each input before using it outside the fixture.
@@ -109,7 +138,7 @@ python main.py --url http://127.0.0.1:8765/normalization --pack normalization
 python main.py --url http://127.0.0.1:8765/boundary --pack boundaries
 ```
 
-`payloads.py` preserves the original 767 inputs in 29 categories for offline
+`firestorm/payloads.py` preserves the original 767 inputs in 29 categories for offline
 inspection. `--pack legacy` removes one exact per-category duplicate. Remaining
 cross-category and normalized similarities are intentionally visible to the audit:
 
@@ -145,7 +174,7 @@ the paper's WAF evaluation or claim its bypass results.
   inside one `q` value. A `q[]` name is not interpreted as an array by this client.
 
 The 14 inputs produce **18 probe deliveries plus 8 neutral controls** when run
-together. Every new input carries source links in `probe_packs.json`; the
+together. Every new input carries source links in `firestorm/probe_packs.json`; the
 [research record](docs/payload-research.json) lists selected sources and scope decisions.
 
 ```sh
@@ -188,6 +217,48 @@ keywords alone are not block signals. There is no WAF strength score or product
 fingerprinting. Correlate observations with independent WAF logs, application
 instrumentation and separate authorized validation before making a security claim.
 
+### Additive signals
+
+Alongside the single `result`, each row carries a `signals` column: zero or more
+**additive observations** from the rule engine in [firestorm/rules.py](firestorm/rules.py). They add
+context; they never upgrade a row to a confirmed block or exploit. All thresholds and
+phrase lists live in that one small, auditable file.
+
+| Signal | What was observed |
+|---|---|
+| `denial_phrase` / `configured_status` | A curated interstitial phrase, or a status you passed to `--block-status`. Application text and reflection produce the same thing. |
+| `reflected` | The probe's longest marker token (≥ 6 chars) appears in the sampled body. Reflection, logging echo or a static page can all explain it. |
+| `auth_challenge` | HTTP 401/403/406, or a `WWW-Authenticate` header. Authentication, not necessarily filtering. |
+| `retry_after` / `rate_limit` | A `Retry-After` header, or HTTP 429. Source unknown. |
+| `redirect` | HTTP 3xx; `Location` noted, never followed. |
+| `content_type_shift` | The response content-type family differs from the neutral control's (e.g. `html → json`). |
+| `body_divergence` | The sampled body is below a `0.90` similarity ratio against the neutral control. Dynamic content, reflection and validation all cause divergence. |
+| `latency_outlier` | A delivery ≥ 300 ms that is ≥ 3× its control's time. Timing, not attribution. |
+| `vendor_string` | A vendor name appears in the body. **Informational only — explicitly not a block signal.** |
+
+A neutral control can carry signals too. If the control is `reflected`, the endpoint
+echoes any input, and a reflected probe says little on its own.
+
+### Tune the rules
+
+`--rules FILE` loads a JSON file that adjusts the rule engine for one lab. See
+[examples/rules.example.json](examples/rules.example.json):
+
+| Key | Meaning / default |
+|---|---|
+| `denial_phrases` | Up to 50 extra phrases (4–200 characters, matched case-insensitively) |
+| `replace_denial_phrases` | `true` uses only your phrases; default `false` adds them to the built-in list |
+| `divergence_ratio` | Similarity below this raises `body_divergence`; default `0.90` |
+| `latency_factor`, `latency_floor_ms` | Both must be exceeded for `latency_outlier`; defaults `3` and `300` |
+
+Unknown keys and out-of-range values are rejected before any request is sent. A custom
+phrase is still only a signal. If the neutral control matches it too, comparisons are
+reported as `baseline_inconclusive`.
+
+Header inspection is behavioral and bounded: only `Location`, `WWW-Authenticate`,
+`Retry-After` and `Content-Type` are read. `Server` and other vendor-identifying
+headers are never captured, so the tool does not drift into product fingerprinting.
+
 ## Neutral controls and comparison
 
 By default, Firestorm sends a harmless `firestorm-control` input once per delivery
@@ -207,10 +278,80 @@ appear as `phase=baseline` rows in both the table and CSV.
 | `unavailable` | The neutral control did not return HTTP headers. |
 | `not_collected` | Controls were disabled (`--no-baseline`) or delivery was unsupported. |
 
-One control does not measure stability over time. Differences are not normalized
-for timestamps, nonces, ordering or reflected input. Similarity is not proof of
+A `different_sample` row also records a `similarity` ratio (0–1) from a bounded
+SequenceMatcher comparison of the two body samples, computed in-process only — the
+bodies themselves are never retained or exported. The report shows it as a percentage
+next to the comparison, and a ratio below `0.90` raises the `body_divergence` signal.
+
+### Control stability
+
+One control does not measure stability over time. `--control-samples N` (1–5, default 1)
+sends each neutral control N times and records how similar those samples are to each
+other as `control_stability`. That figure is the page's own noise floor:
+
+- A probe counts as divergent only when its similarity is below both the configured
+  ratio and the control's stability minus `0.05`. A page that varies by 40% between
+  identical requests no longer flags every probe.
+- If the samples disagree on HTTP status, stability is `0` and comparisons against that
+  control are `baseline_inconclusive`.
+
+Every extra sample is a real request and counts against `--max-requests`. Differences
+are still not normalized for timestamps, nonces, ordering or reflected input. Similarity is not proof of
 processing, safety or bypass. Controls can trigger validation if an endpoint expects
 a specific schema; Firestorm reports that uncertainty rather than inventing a verdict.
+
+## Compare two runs
+
+`--compare PREVIOUS.csv` reads an earlier Firestorm CSV and adds a **changes** panel:
+deliveries whose status, result, comparison or signals differ, plus deliveries present
+in only one of the runs. `latency_outlier` is ignored here because timing varies between
+runs. Columns missing from an older CSV are skipped, not reported as changes.
+
+```sh
+python main.py --url http://127.0.0.1:8765/ --pack demo --csv before.csv
+# ... change the lab configuration ...
+python main.py --url http://127.0.0.1:8765/ --pack demo --csv after.csv --compare before.csv
+```
+
+`--compare` and `--csv` may name the same file: the earlier run is read before it is
+overwritten. A change says the two responses differed. It does not say whether a filter
+rule, an application deploy, a cache or ordinary nondeterminism caused it.
+
+`--json PATH` writes the same minimized rows as the CSV together with result and signal
+counts and, with `--compare`, the change list. `--markdown PATH` writes a summary for a
+ticket or review: counts, changes and the notable rows. Neither includes response bodies
+or input values.
+
+`--fail-on-change` turns the comparison into a check for a pipeline: the run exits **3**
+when any delivery changed, appeared or disappeared. Exit 1 (a 429, transport or server
+error) takes precedence, because such a run is not a clean comparison.
+
+```sh
+python main.py --url http://127.0.0.1:8765/marker --pack reflection --table none \
+  --csv baseline.csv --compare baseline.csv --fail-on-change --markdown report.md
+```
+
+## Plan and narrow a run
+
+`--dry-run` prints the exact request order, including neutral controls, and marks what
+the budget would cut off. Nothing is sent.
+
+```sh
+python main.py --url http://127.0.0.1:8765/ --pack core --max-requests 40 --dry-run
+```
+
+`--probe GLOB` keeps inputs whose name matches a shell-style pattern, and `--delivery`
+keeps only the named delivery methods (`GET+Query`, `POST+Form`, `POST+JSON`, `POST+XML`,
+`GET+Cookie`, `GET+Header`). Both are repeatable and combine with `--pack` and
+`--category`. Controls are sent only for deliveries that remain.
+
+```sh
+python main.py --url http://127.0.0.1:8765/marker --probe '*_marker' --delivery GET+Query
+```
+
+`--table notable` prints only rows worth reading first: anything other than a probe that
+quietly matched its control. `--table none` prints the summary panels alone. The CSV and
+JSON always contain every row.
 
 ## Scope and controls
 
@@ -229,6 +370,15 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--timeout` | Positive connect/read timeout, default 5 seconds |
 | `--block-status` | Optional comma-separated status signals, never confirmations |
 | `--no-baseline` | Explicitly disable controls and comparison |
+| `--control-samples` | Send each neutral control 1–5 times and record its stability; default 1 |
+| `--rules` | JSON file with extra denial phrases and signal thresholds |
+| `--compare` | Earlier Firestorm CSV; report what changed since that run |
+| `--json`, `--markdown` | Also write a JSON report or a Markdown summary |
+| `--fail-on-change` | With `--compare`: exit 3 if anything changed |
+| `--probe`, `--delivery` | Repeatable filters by input-name glob and delivery method |
+| `--dry-run` | Print the planned requests and send nothing |
+| `--table` | `all` (default), `notable` or `none`: which evidence rows to print |
+| `--list-packs`, `--describe` | Show the packs, or every input of `--pack`, and exit without networking |
 | `--payloads-only` | Replace the selected pack with a local JSON/CSV/TXT/TSV file |
 | `--extra-payloads` | Repeatable imports with exact/near-duplicate suppression |
 | `--csv`, `--no-csv` | Output path (default `firestorm-results.csv`) or disable export |
@@ -274,7 +424,8 @@ and can remove meaningful variations from extra imports.
 
 CSV includes row ID, phase, category, name, method, status, result, reason,
 confirmation, elapsed milliseconds, sampled byte count, truncation flag, sample
-SHA-256, baseline status/result and comparison. Response bodies, cookies, payload
+SHA-256, baseline status/result, comparison, content-type class, the additive
+`signals` list, the baseline `similarity` ratio and `control_stability`. Response bodies, cookies, payload
 values and redirect locations are not exported. A hash permits sample correlation;
 it is not a redaction or anonymization guarantee. Keep operator-supplied labels free
 of secrets. Spreadsheet formula prefixes are neutralized.
@@ -282,7 +433,7 @@ of secrets. Spreadsheet formula prefixes are neutralized.
 A budget can stop midway through an input's deliveries. Unvisited inputs are not
 invented as observations. Exit 0 means no recorded transport/server error or 429,
 **not a security pass**; 1 means one of those conditions, 2 invalid input/output,
-and 130 interruption.
+3 a change found by `--compare --fail-on-change`, and 130 interruption.
 
 ## Development and validation
 
@@ -295,10 +446,12 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**49 test cases pass locally on Python 3.10.18 and 3.14.2.** The suite includes
+**99 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
-[tests/test_runner.py](tests/test_runner.py), and **12 research regression cases** in
-[tests/test_research_packs.py](tests/test_research_packs.py).
+[tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
+[tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **35 feature cases** in
+[tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
 
@@ -314,6 +467,19 @@ byte preservation, duplicate-member order, escaped keys/values, invalid JSON,
 XML text equivalence and DTD refusal, repeated query/form ordering, neutral-control
 shape, invalid metadata, import preservation, default-pack scheduling and the CLI.
 The full default pack fits the 100-request budget: **59 scheduled requests**.
+
+The 15 rule-engine cases check that `detect_blocked` stays byte-for-byte compatible with
+the new classifier, that denial phrases, reflection, header, content-type, divergence and
+latency signals fire under the right conditions (and not otherwise), that vendor strings
+stay informational, and that response bodies and working signal objects never leave the
+scan (`_body`/`_signals` are stripped before any row is returned or exported).
+
+The 35 feature cases cover repeated controls and their budget, the stability-adjusted
+divergence threshold, rule-file loading and rejection, run comparison (including
+formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
+dry-run schedule matching the real request order, input and delivery filters, table modes,
+`--fail-on-change` exit codes, the package entry points (`--version`, `python -m firestorm`,
+bundled pack data, the `main.py` launcher) and the live dashboard on a real pseudo-terminal (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
 custom statuses, redirects, timeouts, pacing, rate-limit stops, delivery methods,

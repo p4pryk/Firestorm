@@ -1,0 +1,245 @@
+"""Shared, cancellable scan loop. Baselines consume the same request budget."""
+
+import csv
+import io
+import json
+import time
+from dataclasses import dataclass, field
+from threading import Event
+
+from . import rules
+from .engine import FIELDS, ProbeClient, deliveries, send_payload
+
+CONTROL = "firestorm-control"
+
+
+@dataclass
+class ScanConfig:
+    url: str
+    timeout: float = 5
+    interval: float = 0.2
+    max_requests: int = 100
+    block_status: set = field(default_factory=set)
+    baseline: bool = True
+    control_samples: int = 1
+    rules: object = None
+    only_deliveries: object = None
+
+
+def neutral_fields(fields):
+    if isinstance(fields, dict):
+        return {key: CONTROL for key in fields}
+    # Ordered pairs keep repeated names; converting them to a dict loses the probe.
+    return [[key, CONTROL] for key, _ in fields]
+
+
+def neutral_delivery(kwargs):
+    """Keep transport/field names, replace the input; no attack-trigger baseline."""
+    control = {}
+    for key in ("params", "json"):
+        if key in kwargs:
+            control[key] = neutral_fields(kwargs[key])
+    if "headers" in kwargs:
+        control["headers"] = {
+            key: value if key.lower() == "content-type" else CONTROL
+            for key, value in kwargs["headers"].items()
+        }
+        if "Cookie" in control["headers"]:
+            control["headers"]["Cookie"] = "session=" + CONTROL
+    if "data" in kwargs:
+        if isinstance(kwargs["data"], (dict, list)):
+            control["data"] = neutral_fields(kwargs["data"])
+        else:
+            content = kwargs.get("headers", {}).get("Content-Type")
+            control["data"] = (
+                '{"probe":"firestorm-control"}'
+                if content == "application/json"
+                else "<probe>firestorm-control</probe>"
+            )
+    return control
+
+
+def baseline_key(method, control):
+    return method, json.dumps(control, sort_keys=True)
+
+
+def compare(row, baseline):
+    if baseline is None:
+        return "not_collected"
+    if baseline["status"] is None:
+        return "unavailable"
+    if baseline["result"] != "no_block_signal" or baseline.get("_unstable"):
+        return "baseline_inconclusive"
+    if row["status"] is None or row["body_truncated"] or baseline["body_truncated"]:
+        return "incomplete_sample"
+    if row["status"] == baseline["status"] and row["sample_sha256"] == baseline["sample_sha256"]:
+        return "same_sample"
+    return "different_sample"
+
+
+def control_stability(samples):
+    """Run-to-run similarity of repeated controls, or ``None`` if not measurable.
+
+    Returns ``0.0`` when the samples disagree on status: such a control cannot
+    establish normal behavior at all.
+    """
+    first = samples[0]
+    if len(samples) < 2 or any(s["status"] is None or s["body_truncated"] for s in samples):
+        return None
+    if any(s["status"] != first["status"] for s in samples):
+        return 0.0
+    return round(min(rules.body_similarity(first["_body"], s["_body"]) for s in samples[1:]), 3)
+
+
+def selected_deliveries(category, payload, only=None):
+    """Return ``(attempts, supported)``; ``only`` keeps the named delivery methods.
+
+    ``supported`` stays true when a filter removed every delivery, so a filtered
+    input is not reported as an unsupported one.
+    """
+    attempts = list(deliveries(category, payload))
+    if only is None:
+        return attempts, bool(attempts)
+    return [attempt for attempt in attempts if attempt[0] in only], bool(attempts)
+
+
+def schedule(corpus, baseline=True, control_samples=1, only=None):
+    """The exact request order a run would use, without sending anything."""
+    steps, controls = [], set()
+    for category, payloads in corpus.items():
+        for payload in payloads:
+            for method, kwargs in selected_deliveries(category, payload, only)[0]:
+                key = baseline_key(method, neutral_delivery(kwargs))
+                if baseline and key not in controls:
+                    controls.add(key)
+                    control = {"phase": "baseline", "category": "baseline", "name": "neutral_control"}
+                    steps.extend({**control, "method": method} for _ in range(control_samples))
+                steps.append(
+                    {"phase": "probe", "category": category, "name": payload.get("name"), "method": method}
+                )
+    return steps
+
+
+def planned_requests(corpus, baseline=True, control_samples=1, only=None):
+    return len(schedule(corpus, baseline, control_samples, only))
+
+
+def run_scan(config, corpus, on_row=None, cancel=None):
+    cancel = cancel if cancel is not None else Event()
+    client = ProbeClient(
+        config.timeout, config.interval, config.max_requests, cancel=cancel, ruleset=config.rules
+    )
+    rows, controls = [], {}
+    started = time.monotonic()
+
+    def record(row):
+        row["id"] = len(rows) + 1
+        rows.append(row)
+        if on_row:
+            on_row(row.copy(), client.count)
+
+    def done():
+        return cancel.is_set() or client.stopped or client.count >= client.max_requests
+
+    try:
+        for category, payloads in corpus.items():
+            for payload in payloads:
+                if done():
+                    break
+                attempts, supported = selected_deliveries(category, payload, config.only_deliveries)
+                if not supported:
+                    record(send_payload(client, config.url, category, payload)[0])
+                for method, kwargs in attempts:
+                    if done():
+                        break
+                    baseline = None
+                    if config.baseline:
+                        control = neutral_delivery(kwargs)
+                        key = baseline_key(method, control)
+                        if key not in controls:
+                            samples = []
+                            while len(samples) < config.control_samples and not (samples and done()):
+                                sample = client.observe(
+                                    config.url,
+                                    "baseline",
+                                    {"name": "neutral_control", "value": CONTROL},
+                                    method,
+                                    control,
+                                    config.block_status,
+                                    phase="baseline",
+                                )
+                                sample["comparison"] = "control"
+                                samples.append(sample)
+                            stability = control_stability(samples)
+                            for sample in samples:
+                                sample["control_stability"] = stability
+                                record(sample)
+                            samples[0]["_stability"] = stability
+                            # Controls that disagree on status establish nothing.
+                            samples[0]["_unstable"] = stability == 0.0
+                            controls[key] = samples[0]
+                        baseline = controls[key]
+                    if done():
+                        break
+                    row = client.observe(config.url, category, payload, method, kwargs, config.block_status)
+                    row["comparison"] = compare(row, baseline)
+                    if baseline:
+                        row.update(baseline_status=baseline["status"], baseline_result=baseline["result"])
+                        similarity, extra = rules.comparison_signals(
+                            row,
+                            baseline,
+                            body=row.get("_body"),
+                            baseline_body=baseline.get("_body"),
+                            ruleset=config.rules,
+                            stability=baseline.get("_stability"),
+                        )
+                        row["similarity"] = similarity
+                        merged = tuple(row.get("_signals") or ()) + extra
+                        row["_signals"] = merged
+                        row["signals"] = ";".join(signal.code for signal in merged)
+                    record(row)
+            if done():
+                break
+    except KeyboardInterrupt:
+        cancel.set()
+    finally:
+        client.close()
+        # Drop transient, privacy-sensitive working fields before anything is
+        # exported or returned. Response bodies never leave the process.
+        for row in rows:
+            for key in [key for key in row if key.startswith("_")]:
+                del row[key]
+    reason = (
+        "cancelled"
+        if cancel.is_set()
+        else "rate_limited"
+        if client.stopped
+        else "budget_reached"
+        if client.count >= config.max_requests
+        else "completed"
+    )
+    return {
+        "rows": rows,
+        "requests": client.count,
+        "stop_reason": reason,
+        "planned": planned_requests(
+            corpus, config.baseline, config.control_samples, config.only_deliveries
+        ),
+        "elapsed_seconds": round(time.monotonic() - started, 2),
+    }
+
+
+def csv_safe(value):
+    """Neutralize spreadsheet formula prefixes in exported text."""
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def csv_text(rows):
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=("id", *FIELDS), extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: csv_safe(value) for key, value in row.items()})
+    return buffer.getvalue()
