@@ -13,8 +13,8 @@ from pathlib import Path
 
 import main
 import rules
-from history import diff_runs, json_report, load_previous
-from runner import ScanConfig, control_stability, csv_text, planned_requests, run_scan
+from history import diff_runs, is_notable, json_report, load_previous, markdown_report
+from runner import ScanConfig, control_stability, csv_text, planned_requests, run_scan, schedule
 from tests.fixture import fixture
 
 CORPUS = {"lab": [{"name": "marker", "value": "firestorm-marker"}]}
@@ -235,6 +235,102 @@ class ExportAndCatalogTests(FixtureCase):
         self.assertEqual(code, 0)
         self.assertIn("COVERAGE MATRIX", out)
         self.assertIn("different status", out)
+
+
+class WorkflowTests(FixtureCase):
+    def test_schedule_matches_the_real_request_order(self):
+        from packs import load_pack
+
+        corpus = load_pack("core")
+        config = ScanConfig(self.url, interval=0, control_samples=2)
+        steps = schedule(corpus, True, 2)
+        rows = run_scan(config, corpus)["rows"]
+        self.assertEqual(len(steps), 59 + 13)  # 13 control profiles, each sampled twice
+        self.assertEqual(
+            [(step["phase"], step["name"], step["method"]) for step in steps],
+            [(row["phase"], row["name"], row["method"]) for row in rows],
+        )
+
+    def test_delivery_filter_limits_requests_and_controls(self):
+        only = frozenset({"GET+Query"})
+        config = ScanConfig(self.url, interval=0, only_deliveries=only)
+        result = run_scan(config, CORPUS)
+        self.assertEqual([row["method"] for row in result["rows"]], ["GET+Query", "GET+Query"])
+        self.assertEqual(result["planned"], 2)
+        self.assertEqual(result["stop_reason"], "completed")
+
+    def test_filtered_out_input_is_not_reported_as_unsupported(self):
+        corpus = {"lab": [{"name": "cookie", "value": "firestorm-marker", "method": "cookie"}]}
+        result = run_scan(ScanConfig(self.url, interval=0, only_deliveries=frozenset({"POST+JSON"})), corpus)
+        self.assertEqual(result["rows"], [])
+        self.assertEqual(result["requests"], 0)
+
+    def test_dry_run_sends_nothing_and_marks_budget(self):
+        before = len(self.server.hits)
+        code, out, _ = self.cli(
+            "--url", self.url, "--pack", "reflection", "--max-requests", "4", "--dry-run", "--plain"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("4 of 13 planned requests", out)
+        self.assertIn("over budget", out)
+        self.assertIn("No request was sent", out)
+        self.assertEqual(len(self.server.hits), before)
+
+    def test_probe_glob_and_delivery_flags(self):
+        base = ["--url", self.url, "--pack", "reflection", "--dry-run", "--plain"]
+        code, out, _ = self.cli(*base, "--probe", "cookie_*", "--probe", "header_*")
+        self.assertEqual(code, 0)
+        self.assertIn("4 of 4 planned", out)
+        self.assertNotIn("inert_markup_marker", out)
+        code, out, _ = self.cli(*base, "--delivery", "get+cookie")
+        self.assertIn("2 of 2 planned", out)
+        self.assertEqual(self.cli(*base, "--probe", "nothing*")[0], 2)
+        self.assertEqual(self.cli(*base, "--delivery", "PUT+Query")[0], 2)
+        self.assertEqual(self.cli(*base, "--probe", "cookie_*", "--delivery", "POST+XML")[0], 2)
+
+    def test_notable_rows(self):
+        quiet = {"phase": "probe", "result": "no_block_signal", "comparison": "same_sample", "signals": ""}
+        self.assertFalse(is_notable(quiet))
+        self.assertTrue(is_notable({**quiet, "signals": "reflected"}))
+        self.assertTrue(is_notable({**quiet, "comparison": "different_sample"}))
+        self.assertTrue(is_notable({**quiet, "result": "ambiguous"}))
+        self.assertFalse(is_notable({"phase": "baseline", "result": "no_block_signal", "comparison": "control"}))
+        self.assertTrue(is_notable({"phase": "baseline", "result": "ambiguous"}))
+
+    def test_table_modes(self):
+        base = ["--url", self.url, "--pack", "demo", "--max-requests", "9", "--interval", "0", "--no-csv"]
+        _, everything, _ = self.cli(*base, "--plain")
+        _, notable, _ = self.cli(*base, "--plain", "--table", "notable")
+        _, nothing, _ = self.cli(*base, "--plain", "--table", "none")
+        self.assertIn("same sample", everything)
+        self.assertNotIn("same sample", notable)
+        self.assertIn("different status", notable)
+        self.assertIn("6 unremarkable rows hidden", notable)
+        self.assertNotIn("different status", nothing)
+        self.assertIn("9 rows hidden", nothing)
+
+    def test_markdown_report_escapes_and_omits_bodies(self):
+        corpus = {"lab": [{"name": "pipe|name`x", "value": "firestormSECRETVALUE"}]}
+        config = ScanConfig(self.url + "echo", interval=0)
+        outcome = run_scan(config, corpus)
+        text = markdown_report(config, outcome, diff_runs([], outcome["rows"]))
+        self.assertIn("pipe\\|name'x", text)
+        self.assertNotIn("SECRETVALUE", text)
+        self.assertIn("**Unconfirmed.**", text)
+        self.assertIn("not in previous run", text)
+
+    def test_fail_on_change_exit_codes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            results, summary = str(Path(directory) / "run.csv"), Path(directory) / "run.md"
+            args = ["--pack", "reflection", "--interval", "0", "--csv", results, "--plain", "--table", "none"]
+            self.assertEqual(self.cli("--url", self.url, *args)[0], 0)
+            compare = ["--compare", results, "--fail-on-change", "--markdown", str(summary)]
+            self.assertEqual(self.cli("--url", self.url, *args, *compare)[0], 0)
+            self.assertEqual(self.cli("--url", self.url + "deny", *args, *compare)[0], 3)
+            self.assertIn("## Changes since the previous run", summary.read_text(encoding="utf-8"))
+        code, _, err = self.cli("--url", self.url, "--fail-on-change")
+        self.assertEqual(code, 2)
+        self.assertIn("--compare", err)
 
 
 @unittest.skipUnless(os.name == "posix", "needs a pseudo-terminal")

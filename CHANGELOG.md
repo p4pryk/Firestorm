@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.5.0 — Unreleased
+
+- Add `--dry-run`: print the exact request order and where the budget cuts it; nothing is sent.
+- Add `--probe GLOB` and `--delivery NAME` filters; controls follow the remaining deliveries.
+- Add `--table all|notable|none` to shorten the printed evidence on large runs.
+- Add `--markdown PATH`: a summary with counts, changes and notable rows.
+- Add `--fail-on-change`: exit 3 when `--compare` finds a difference (exit 1 takes precedence).
+- Add 9 workflow tests (95 total).
+
 ## 3.4.0 — Unreleased
 
 - Add `--control-samples N`: repeat each neutral control, record `control_stability`, and

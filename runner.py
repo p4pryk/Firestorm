@@ -23,6 +23,7 @@ class ScanConfig:
     baseline: bool = True
     control_samples: int = 1
     rules: object = None
+    only_deliveries: object = None
 
 
 def neutral_fields(fields):
@@ -90,14 +91,37 @@ def control_stability(samples):
     return round(min(rules.body_similarity(first["_body"], s["_body"]) for s in samples[1:]), 3)
 
 
-def planned_requests(corpus, baseline=True, control_samples=1):
-    count, controls = 0, set()
+def selected_deliveries(category, payload, only=None):
+    """Return ``(attempts, supported)``; ``only`` keeps the named delivery methods.
+
+    ``supported`` stays true when a filter removed every delivery, so a filtered
+    input is not reported as an unsupported one.
+    """
+    attempts = list(deliveries(category, payload))
+    if only is None:
+        return attempts, bool(attempts)
+    return [attempt for attempt in attempts if attempt[0] in only], bool(attempts)
+
+
+def schedule(corpus, baseline=True, control_samples=1, only=None):
+    """The exact request order a run would use, without sending anything."""
+    steps, controls = [], set()
     for category, payloads in corpus.items():
         for payload in payloads:
-            for method, kwargs in deliveries(category, payload):
-                count += 1
-                controls.add(baseline_key(method, neutral_delivery(kwargs)))
-    return count + (len(controls) * control_samples if baseline else 0)
+            for method, kwargs in selected_deliveries(category, payload, only)[0]:
+                key = baseline_key(method, neutral_delivery(kwargs))
+                if baseline and key not in controls:
+                    controls.add(key)
+                    control = {"phase": "baseline", "category": "baseline", "name": "neutral_control"}
+                    steps.extend({**control, "method": method} for _ in range(control_samples))
+                steps.append(
+                    {"phase": "probe", "category": category, "name": payload.get("name"), "method": method}
+                )
+    return steps
+
+
+def planned_requests(corpus, baseline=True, control_samples=1, only=None):
+    return len(schedule(corpus, baseline, control_samples, only))
 
 
 def run_scan(config, corpus, on_row=None, cancel=None):
@@ -122,8 +146,8 @@ def run_scan(config, corpus, on_row=None, cancel=None):
             for payload in payloads:
                 if done():
                     break
-                attempts = list(deliveries(category, payload))
-                if not attempts:
+                attempts, supported = selected_deliveries(category, payload, config.only_deliveries)
+                if not supported:
                     record(send_payload(client, config.url, category, payload)[0])
                 for method, kwargs in attempts:
                     if done():
@@ -198,7 +222,9 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         "rows": rows,
         "requests": client.count,
         "stop_reason": reason,
-        "planned": planned_requests(corpus, config.baseline, config.control_samples),
+        "planned": planned_requests(
+            corpus, config.baseline, config.control_samples, config.only_deliveries
+        ),
         "elapsed_seconds": round(time.monotonic() - started, 2),
     }
 

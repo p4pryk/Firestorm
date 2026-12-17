@@ -1,6 +1,7 @@
 """Firestorm console interface for bounded HTTP response observations."""
 
 import argparse
+import fnmatch
 import json
 import math
 import sys
@@ -9,19 +10,19 @@ from rich.console import Console
 
 # Preserve the small public helpers used by scripts and regression tests.
 from engine import BODY_LIMIT as BODY_LIMIT
+from engine import DELIVERY_NAMES, validate_target
 from engine import FIELDS as FIELDS
 from engine import RESULTS as RESULTS
 from engine import ProbeClient as ProbeClient
 from engine import detect_blocked as detect_blocked
 from engine import send_payload as send_payload
-from engine import validate_target
-from history import load_previous
+from history import has_changes, load_previous
 from packs import PACKS, load_pack
 from payload_io import _audit_payloads, _load_extra_payloads_file, _merge_extra_payloads
 from payloads import PAYLOADS
 from rules import load_ruleset
 from runner import ScanConfig
-from terminal_ui import describe_pack, print_packs, report, run_terminal
+from terminal_ui import describe_pack, print_packs, print_plan, report, run_terminal
 
 
 def print_report(results, csv_path=None):
@@ -41,6 +42,21 @@ def parse_args(argv):
     parser.add_argument("--interval", type=float, default=0.2, help="Minimum seconds between request starts")
     parser.add_argument("--max-requests", type=int, default=100)
     parser.add_argument("--category", action="append", help="Select a category; repeatable")
+    parser.add_argument("--probe", action="append", help="Keep inputs whose name matches this glob; repeatable")
+    parser.add_argument(
+        "--delivery", action="append", help="Keep only this delivery, e.g. GET+Query; repeatable"
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Show the planned requests and send nothing")
+    parser.add_argument(
+        "--table",
+        choices=("all", "notable", "none"),
+        default="all",
+        help="Evidence rows to print; the CSV always has every row",
+    )
+    parser.add_argument("--markdown", help="Also write a Markdown summary to this path")
+    parser.add_argument(
+        "--fail-on-change", action="store_true", help="With --compare: exit 3 if anything changed"
+    )
     parser.add_argument("--payloads-only", help="Use only this JSON/CSV/TXT input file")
     parser.add_argument("--extra-payloads", action="append", default=[])
     parser.add_argument("--audit-payloads", action="store_true")
@@ -94,6 +110,14 @@ def parse_args(argv):
         )
         if any(code < 100 or code > 599 for code in args.block_status):
             raise ValueError("block statuses must be between 100 and 599")
+        if args.fail_on_change and not args.compare:
+            raise ValueError("--fail-on-change needs --compare")
+        if args.delivery:
+            known = {name.lower(): name for name in DELIVERY_NAMES}
+            unknown = [name for name in args.delivery if name.lower() not in known]
+            if unknown:
+                raise ValueError("unknown delivery; choose from " + ", ".join(DELIVERY_NAMES))
+            args.delivery = frozenset(known[name.lower()] for name in args.delivery)
     except ValueError as exc:
         parser.error(str(exc))
     return args
@@ -124,6 +148,16 @@ def main(argv=None):
             if set(args.category) - corpus.keys():
                 raise ValueError("unknown category")
             corpus = {cat: values for cat, values in corpus.items() if cat in args.category}
+        if args.probe:
+            corpus = {
+                cat: [
+                    item
+                    for item in values
+                    if any(fnmatch.fnmatchcase(str(item.get("name", "")), glob) for glob in args.probe)
+                ]
+                for cat, values in corpus.items()
+            }
+            corpus = {cat: values for cat, values in corpus.items() if values}
         if not any(corpus.values()):
             raise ValueError("no valid payloads selected")
         config = ScanConfig(
@@ -135,7 +169,13 @@ def main(argv=None):
             baseline=not args.no_baseline,
             control_samples=args.control_samples,
             rules=load_ruleset(args.rules) if args.rules else None,
+            only_deliveries=args.delivery,
         )
+        if args.dry_run:
+            console = Console(color_system=None if args.plain else "auto", highlight=False)
+            if not print_plan(console, config, corpus):
+                raise ValueError("no delivery matches the selection")
+            return 0
         # Read the earlier run first: --compare and --csv may name the same file.
         previous = load_previous(args.compare) if args.compare else None
         outcome = run_terminal(
@@ -146,6 +186,8 @@ def main(argv=None):
             args.save_terminal,
             previous=previous,
             json_path=args.json,
+            table=args.table,
+            markdown_path=args.markdown,
         )
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)
@@ -155,12 +197,11 @@ def main(argv=None):
         return 2
     if outcome["stop_reason"] == "cancelled":
         return 130
-    return (
-        1
-        if outcome["stop_reason"] == "rate_limited"
-        or any(row["result"] in {"transport_error", "server_error"} for row in outcome["rows"])
-        else 0
-    )
+    if outcome["stop_reason"] == "rate_limited" or any(
+        row["result"] in {"transport_error", "server_error"} for row in outcome["rows"]
+    ):
+        return 1
+    return 3 if args.fail_on_change and has_changes(outcome["changes"]) else 0
 
 
 if __name__ == "__main__":

@@ -23,9 +23,9 @@ from rich.table import Table
 from rich.text import Text
 
 from engine import VERSION, deliveries
-from history import diff_runs, json_report
+from history import diff_runs, is_notable, json_report, markdown_report
 from rules import SIGNAL_LABELS
-from runner import csv_text, planned_requests, run_scan
+from runner import csv_text, planned_requests, run_scan, schedule
 
 # Ember-on-slate palette. Hue AND glyph both carry meaning so the observation is
 # legible without color (--plain) and for colour-vision-deficient readers.
@@ -411,7 +411,7 @@ def boundary_panel():
     )
 
 
-def report(console, rows, csv_path=None, elapsed=None, changes=None):
+def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"):
     probes = [row for row in rows if row.get("phase") != "baseline"]
     controls = [row for row in rows if row.get("phase") == "baseline"]
     width = console.width
@@ -429,7 +429,13 @@ def report(console, rows, csv_path=None, elapsed=None, changes=None):
         console.print(signals_panel(rows))
     if probes:
         console.print(matrix_panel(probes))
-    console.print(evidence_table(rows, width))
+    shown = rows if table == "all" else [row for row in rows if is_notable(row)] if table == "notable" else []
+    if shown:
+        console.print(evidence_table(shown, width))
+    if len(shown) < len(rows):
+        hidden = len(rows) - len(shown)
+        why = "unremarkable rows hidden" if table == "notable" else "rows hidden"
+        console.print(f"[dim]  {hidden} {why} by --table {table}; the CSV has every row.[/]")
     if changes is not None:
         console.print(changes_panel(changes))
     console.print(boundary_panel())
@@ -593,12 +599,60 @@ def describe_pack(console, name, corpus):
     console.print(table)
 
 
+def print_plan(console, config, corpus):
+    """Dry run: the exact request order, and where the budget would cut it."""
+    steps = schedule(corpus, config.baseline, config.control_samples, config.only_deliveries)
+    table = Table(box=box.SIMPLE_HEAD, expand=True, header_style="bold #93a2b7")
+    table.add_column("#", justify="right", no_wrap=True, style="#55606f")
+    table.add_column("PHASE", no_wrap=True)
+    table.add_column("CATEGORY", no_wrap=True, overflow="ellipsis")
+    table.add_column("INPUT", ratio=1, overflow="fold")
+    table.add_column("DELIVERY", no_wrap=True)
+    table.add_column("BUDGET", no_wrap=True)
+    for index, step in enumerate(steps, 1):
+        inside = index <= config.max_requests
+        control = step["phase"] == "baseline"
+        table.add_row(
+            str(index),
+            Text("control" if control else "probe", style="#8aa0bd" if control else "#e4e9f0"),
+            Text("—" if control else str(step["category"]), style="#aeb7c6"),
+            Text("neutral control" if control else str(step["name"]), style="#8aa0bd" if control else ""),
+            Text(step["method"], style="#aeb7c6"),
+            Text("sent", style="#6fd3c3") if inside else Text("⊘ over budget", style=COLORS["skipped"]),
+        )
+    print_banner(console)
+    console.print("[bold]Endpoint[/]", Text(config.url))
+    sent = min(len(steps), config.max_requests)
+    seconds = max(0, sent - 1) * config.interval
+    console.print(
+        Text(
+            f"  DRY RUN   ·   {sent} of {len(steps)} planned requests fit the budget of "
+            f"{config.max_requests}   ·   at least {seconds:.1f}s of pacing",
+            style="bold #f7b955",
+        )
+    )
+    console.print(table)
+    console.print("[dim]No request was sent. A 429 or Ctrl+C would stop a real run earlier.[/]")
+    return steps
+
+
 def run_terminal(
-    config, corpus, csv_path=None, plain=False, screenshot=None, previous=None, json_path=None
+    config,
+    corpus,
+    csv_path=None,
+    plain=False,
+    screenshot=None,
+    previous=None,
+    json_path=None,
+    table="all",
+    markdown_path=None,
 ):
     # Record only when an SVG was asked for; dashboard frames are never recorded.
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
-    total = min(config.max_requests, planned_requests(corpus, config.baseline, config.control_samples))
+    total = min(
+        config.max_requests,
+        planned_requests(corpus, config.baseline, config.control_samples, config.only_deliveries),
+    )
     # A full-screen Live dashboard only when we have a real terminal and are not
     # capturing an SVG (the recorded report must stay the shareable artifact).
     use_dashboard = console.is_terminal and not screenshot and not plain
@@ -625,7 +679,12 @@ def run_terminal(
     console.print()
     changes = diff_runs(previous, outcome["rows"]) if previous is not None else None
     outcome["changes"] = changes
-    report(console, outcome["rows"], csv_path, elapsed=outcome["elapsed_seconds"], changes=changes)
+    report(
+        console, outcome["rows"], csv_path, elapsed=outcome["elapsed_seconds"], changes=changes, table=table
+    )
+    if markdown_path:
+        Path(markdown_path).write_text(markdown_report(config, outcome, changes), encoding="utf-8")
+        console.print("[dim]Markdown saved:[/]", Text(str(markdown_path)))
     if json_path:
         Path(json_path).write_text(json_report(config, outcome, changes), encoding="utf-8")
         console.print("[dim]JSON saved:[/]", Text(str(json_path)))

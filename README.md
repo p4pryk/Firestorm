@@ -52,7 +52,8 @@ The same demo pack, run again without `--block-status 418` and compared with the
 run's CSV. Three deliveries changed from `block_signal` to `ambiguous`. Firestorm
 reports the difference and does not guess its cause.
 [Full-size screenshot](docs/images/compare.png) ·
-[Terminal SVG](docs/images/compare.svg) · [Transcript](examples/compare-demo.txt)
+[Terminal SVG](docs/images/compare.svg) · [Transcript](examples/compare-demo.txt) ·
+[Markdown report](examples/compare-report.md)
 
 All screenshots show real local fixture runs. The PNGs were rasterized from the
 actual terminal SVG recordings, not assembled as mockups. See the quick start below
@@ -314,7 +315,40 @@ overwritten. A change says the two responses differed. It does not say whether a
 rule, an application deploy, a cache or ordinary nondeterminism caused it.
 
 `--json PATH` writes the same minimized rows as the CSV together with result and signal
-counts and, with `--compare`, the change list. Response bodies are not included.
+counts and, with `--compare`, the change list. `--markdown PATH` writes a summary for a
+ticket or review: counts, changes and the notable rows. Neither includes response bodies
+or input values.
+
+`--fail-on-change` turns the comparison into a check for a pipeline: the run exits **3**
+when any delivery changed, appeared or disappeared. Exit 1 (a 429, transport or server
+error) takes precedence, because such a run is not a clean comparison.
+
+```sh
+python main.py --url http://127.0.0.1:8765/marker --pack reflection --table none \
+  --csv baseline.csv --compare baseline.csv --fail-on-change --markdown report.md
+```
+
+## Plan and narrow a run
+
+`--dry-run` prints the exact request order, including neutral controls, and marks what
+the budget would cut off. Nothing is sent.
+
+```sh
+python main.py --url http://127.0.0.1:8765/ --pack core --max-requests 40 --dry-run
+```
+
+`--probe GLOB` keeps inputs whose name matches a shell-style pattern, and `--delivery`
+keeps only the named delivery methods (`GET+Query`, `POST+Form`, `POST+JSON`, `POST+XML`,
+`GET+Cookie`, `GET+Header`). Both are repeatable and combine with `--pack` and
+`--category`. Controls are sent only for deliveries that remain.
+
+```sh
+python main.py --url http://127.0.0.1:8765/marker --probe '*_marker' --delivery GET+Query
+```
+
+`--table notable` prints only rows worth reading first: anything other than a probe that
+quietly matched its control. `--table none` prints the summary panels alone. The CSV and
+JSON always contain every row.
 
 ## Scope and controls
 
@@ -336,7 +370,11 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--control-samples` | Send each neutral control 1–5 times and record its stability; default 1 |
 | `--rules` | JSON file with extra denial phrases and signal thresholds |
 | `--compare` | Earlier Firestorm CSV; report what changed since that run |
-| `--json` | Also write a machine-readable JSON report |
+| `--json`, `--markdown` | Also write a JSON report or a Markdown summary |
+| `--fail-on-change` | With `--compare`: exit 3 if anything changed |
+| `--probe`, `--delivery` | Repeatable filters by input-name glob and delivery method |
+| `--dry-run` | Print the planned requests and send nothing |
+| `--table` | `all` (default), `notable` or `none`: which evidence rows to print |
 | `--list-packs`, `--describe` | Show the packs, or every input of `--pack`, and exit without networking |
 | `--payloads-only` | Replace the selected pack with a local JSON/CSV/TXT/TSV file |
 | `--extra-payloads` | Repeatable imports with exact/near-duplicate suppression |
@@ -392,7 +430,7 @@ of secrets. Spreadsheet formula prefixes are neutralized.
 A budget can stop midway through an input's deliveries. Unvisited inputs are not
 invented as observations. Exit 0 means no recorded transport/server error or 429,
 **not a security pass**; 1 means one of those conditions, 2 invalid input/output,
-and 130 interruption.
+3 a change found by `--compare --fail-on-change`, and 130 interruption.
 
 ## Development and validation
 
@@ -405,11 +443,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**86 test cases pass locally on Python 3.13.** The suite includes
+**95 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **22 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **31 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -433,10 +471,11 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 22 feature cases cover repeated controls and their budget, the stability-adjusted
+The 31 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
-formula-neutralized names and older CSVs), the JSON export, the offline pack listings and
-the live dashboard on a real pseudo-terminal (POSIX only).
+formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
+dry-run schedule matching the real request order, input and delivery filters, table modes,
+`--fail-on-change` exit codes and the live dashboard on a real pseudo-terminal (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
 custom statuses, redirects, timeouts, pacing, rate-limit stops, delivery methods,

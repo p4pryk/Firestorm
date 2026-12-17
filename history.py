@@ -73,6 +73,106 @@ def diff_runs(previous, current):
     }
 
 
+def is_notable(row):
+    """A row worth reading first: anything other than a quiet match with its control."""
+    if row.get("phase") == "baseline":
+        return row.get("result") != "no_block_signal"
+    return bool(
+        row.get("result") != "no_block_signal"
+        or row.get("signals")
+        or row.get("comparison") not in {"same_sample", "not_collected"}
+    )
+
+
+def has_changes(changes):
+    return bool(changes and (changes["changed"] or changes["added"] or changes["removed"]))
+
+
+def _cell(value):
+    text = "—" if value in (None, "") else str(value)
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("`", "'").replace("\n", " ").replace("\r", " ")
+
+
+def _table(headers, lines):
+    out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    out += ["| " + " | ".join(_cell(value) for value in line) + " |" for line in lines]
+    return out
+
+
+def markdown_report(config, outcome, changes=None, limit=200):
+    """A shareable summary for tickets and reviews. Same minimized data as the CSV."""
+    rows = outcome["rows"]
+    probes = [row for row in rows if row.get("phase") != "baseline"]
+    results = Counter(row.get("result") for row in probes)
+    signals = Counter(code for row in rows for code in (row.get("signals") or "").split(";") if code)
+    notable = [row for row in rows if is_notable(row)]
+    out = [
+        f"# Firestorm {VERSION} observation report",
+        "",
+        "> **Unconfirmed.** HTTP status, denial text, reflection, header and baseline differences are",
+        "> observations. No WAF block or exploit is confirmed, and there is no effectiveness score.",
+        "",
+        f"- Endpoint: `{_cell(config.url)}`",
+        f"- Stop reason: {outcome['stop_reason'].replace('_', ' ')}",
+        f"- Requests: {outcome['requests']} sent of {outcome['planned']} planned, "
+        f"{outcome['elapsed_seconds']:.2f}s",
+        f"- Rows: {len(probes)} probe deliveries, {len(rows) - len(probes)} neutral controls",
+        "",
+        "## Observations",
+        "",
+        *_table(("Result", "Probe rows"), results.most_common()),
+        "",
+        "## Signals",
+        "",
+        *(_table(("Signal", "Rows"), signals.most_common()) if signals else ["No additional signals."]),
+        "",
+    ]
+    if changes is not None:
+        out += [
+            "## Changes since the previous run",
+            "",
+            f"Changed {len(changes['changed'])}, added {len(changes['added'])}, "
+            f"removed {len(changes['removed'])}, unchanged {changes['unchanged']}. "
+            "The cause of a change is not inferred.",
+            "",
+        ]
+        lines = [
+            (
+                item["row"].get("name"),
+                item["row"].get("method"),
+                "; ".join(f"{name}: {a or '—'} → {b or '—'}" for name, (a, b) in item["deltas"].items()),
+            )
+            for item in changes["changed"]
+        ]
+        lines += [(row.get("name"), row.get("method"), "not in previous run") for row in changes["added"]]
+        lines += [(row.get("name"), row.get("method"), "missing from this run") for row in changes["removed"]]
+        if lines:
+            out += [*_table(("Probe", "Delivery", "Change"), lines[:limit]), ""]
+    out += ["## Notable rows", ""]
+    if notable:
+        lines = [
+            (
+                row.get("id"),
+                "neutral control" if row.get("phase") == "baseline" else row.get("name"),
+                row.get("method"),
+                row.get("status"),
+                row.get("result"),
+                row.get("comparison"),
+                "—" if row.get("similarity") is None else f"{row['similarity'] * 100:.0f}%",
+                (row.get("signals") or "").replace(";", ", "),
+            )
+            for row in notable[:limit]
+        ]
+        headers = ("#", "Probe", "Delivery", "HTTP", "Result", "Comparison", "Similarity", "Signals")
+        out += _table(headers, lines)
+        if len(notable) > limit:
+            out += ["", f"{len(notable) - limit} more notable rows are in the CSV."]
+    else:
+        out.append("Every probe quietly matched its neutral control.")
+    out += ["", f"{len(rows) - len(notable)} unremarkable rows are omitted here; the CSV has every row.", ""]
+    return "\n".join(out)
+
+
 def json_report(config, outcome, changes=None):
     """Machine-readable run record. Same minimized fields as the CSV; no bodies."""
     rows = [{key: row.get(key) for key in ("id", *FIELDS)} for row in outcome["rows"]]

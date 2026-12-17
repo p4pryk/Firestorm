@@ -9,7 +9,7 @@ import requests
 
 import rules
 
-VERSION = "3.4.0"
+VERSION = "3.5.0"
 # Response headers worth recording. Behavioral only: no Server/Via vendor values
 # are captured, so the tool never drifts into product fingerprinting.
 OBSERVED_HEADERS = ("location", "www-authenticate", "retry-after", "content-type")
@@ -45,6 +45,7 @@ FIELDS = (
     "control_stability",
 )
 BODY_LIMIT = 65536
+DELIVERY_NAMES = ("GET+Query", "POST+Form", "POST+JSON", "POST+XML", "GET+Cookie", "GET+Header")
 
 
 def detect_blocked(status_code, body, custom_block_status=None):
