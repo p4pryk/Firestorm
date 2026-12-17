@@ -7,10 +7,10 @@ from urllib.parse import parse_qsl, urlsplit
 
 import requests
 
-from engine import ProbeClient, send_payload
-from packs import PACKS, load_pack
-from payload_io import _load_extra_payloads_file
-from runner import ScanConfig, neutral_delivery, run_scan
+from firestorm.engine import ProbeClient, send_payload
+from firestorm.packs import PACKS, load_pack
+from firestorm.payload_io import _load_extra_payloads_file
+from firestorm.runner import ScanConfig, neutral_delivery, run_scan
 from tests.fixture import fixture
 from tests.parser_fixture import parser_response
 
@@ -35,7 +35,7 @@ class ResearchPackTests(unittest.TestCase):
         return PACKS[pack]["probes"][index]
 
     def test_research_manifest_has_sources_and_fourteen_unique_deliveries(self):
-        from engine import deliveries
+        from firestorm.engine import deliveries
 
         research = load_pack("research")
         self.assertEqual(sum(map(len, research.values())), 14)

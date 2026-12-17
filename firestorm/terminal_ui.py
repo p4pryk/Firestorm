@@ -22,10 +22,10 @@ from rich.progress import (
 from rich.table import Table
 from rich.text import Text
 
-from engine import VERSION, deliveries
-from history import diff_runs, is_notable, json_report, markdown_report
-from rules import SIGNAL_LABELS
-from runner import csv_text, planned_requests, run_scan, schedule
+from .engine import VERSION, deliveries
+from .history import diff_runs, is_notable, json_report, markdown_report
+from .rules import SIGNAL_LABELS
+from .runner import csv_text, planned_requests, run_scan, schedule
 
 # Ember-on-slate palette. Hue AND glyph both carry meaning so the observation is
 # legible without color (--plain) and for colour-vision-deficient readers.

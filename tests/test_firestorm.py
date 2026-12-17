@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 import main
-from payload_io import _load_extra_payloads_file, _merge_extra_payloads
+from firestorm.payload_io import _load_extra_payloads_file, _merge_extra_payloads
 from tests.fixture import fixture
 
 

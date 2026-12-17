@@ -6,9 +6,9 @@ assert a confirmed WAF block or exploit, because the engine never claims one.
 
 import unittest
 
-import rules
-from engine import FIELDS, detect_blocked
-from runner import ScanConfig, run_scan
+from firestorm import rules
+from firestorm.engine import FIELDS, detect_blocked
+from firestorm.runner import ScanConfig, run_scan
 from tests.fixture import fixture
 
 

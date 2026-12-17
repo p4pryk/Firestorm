@@ -7,7 +7,7 @@ import os
 import re
 from typing import Dict, List, Tuple
 
-from payloads import Payload
+from .payloads import Payload
 
 
 def _normalize_payload_value(value: str) -> str:

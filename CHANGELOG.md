@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.6.0 — Unreleased
+
+- Package the tool: modules move into a `firestorm/` package with `probe_packs.json` as
+  package data, `pip install .` provides a `firestorm` command, and `python -m firestorm`
+  works. `python main.py` remains as a launcher in the checkout.
+- Add `--version`.
+- CI installs the package and runs the installed command outside the checkout.
+
+Breaking for importers: `import engine`, `import runner` and similar become
+`from firestorm import engine`. `main.py` still re-exports the names it exposed before.
+
 ## 3.5.0 — Unreleased
 
 - Add `--dry-run`: print the exact request order and where the budget cuts it; nothing is sent.

@@ -7,8 +7,8 @@ import time
 from dataclasses import dataclass, field
 from threading import Event
 
-import rules
-from engine import FIELDS, ProbeClient, deliveries, send_payload
+from . import rules
+from .engine import FIELDS, ProbeClient, deliveries, send_payload
 
 CONTROL = "firestorm-control"
 

@@ -12,9 +12,9 @@ import unittest
 from pathlib import Path
 
 import main
-import rules
-from history import diff_runs, is_notable, json_report, load_previous, markdown_report
-from runner import ScanConfig, control_stability, csv_text, planned_requests, run_scan, schedule
+from firestorm import rules
+from firestorm.history import diff_runs, is_notable, json_report, load_previous, markdown_report
+from firestorm.runner import ScanConfig, control_stability, csv_text, planned_requests, run_scan, schedule
 from tests.fixture import fixture
 
 CORPUS = {"lab": [{"name": "marker", "value": "firestorm-marker"}]}
@@ -239,7 +239,7 @@ class ExportAndCatalogTests(FixtureCase):
 
 class WorkflowTests(FixtureCase):
     def test_schedule_matches_the_real_request_order(self):
-        from packs import load_pack
+        from firestorm.packs import load_pack
 
         corpus = load_pack("core")
         config = ScanConfig(self.url, interval=0, control_samples=2)
@@ -331,6 +331,44 @@ class WorkflowTests(FixtureCase):
         code, _, err = self.cli("--url", self.url, "--fail-on-change")
         self.assertEqual(code, 2)
         self.assertIn("--compare", err)
+
+
+class PackagingTests(FixtureCase):
+    def run_module(self, *args):
+        return subprocess.run(
+            [sys.executable, *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            cwd=Path(__file__).parent.parent,
+        )
+
+    def test_version_flag_matches_package(self):
+        import firestorm
+
+        code, out, _ = self.cli("--version")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), f"firestorm {firestorm.__version__}")
+
+    def test_python_dash_m_runs_the_cli(self):
+        run = self.run_module("-m", "firestorm", "--list-packs", "--plain")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("reflection", run.stdout)
+
+    def test_pack_data_ships_inside_the_package(self):
+        import firestorm
+
+        self.assertTrue((Path(firestorm.__file__).parent / "probe_packs.json").is_file())
+        text = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('firestorm = ["probe_packs.json"]', text)
+        self.assertIn('firestorm = "firestorm.cli:main"', text)
+
+    def test_checkout_launcher_keeps_old_names(self):
+        for name in ("main", "parse_args", "print_report", "detect_blocked", "ProbeClient", "FIELDS"):
+            self.assertTrue(hasattr(main, name), name)
+        run = self.run_module("main.py", "--version")
+        self.assertEqual(run.returncode, 0, run.stderr)
 
 
 @unittest.skipUnless(os.name == "posix", "needs a pseudo-terminal")

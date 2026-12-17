@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 
 import requests
 
-import rules
+from . import __version__, rules
 
-VERSION = "3.5.0"
+VERSION = __version__
 # Response headers worth recording. Behavioral only: no Server/Via vendor values
 # are captured, so the tool never drifts into product fingerprinting.
 OBSERVED_HEADERS = ("location", "www-authenticate", "retry-after", "content-type")

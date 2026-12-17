@@ -61,14 +61,17 @@ to reproduce them.
 
 ## Install and try it
 
-Requires Python 3.10+. Runtime dependencies are Requests and Rich.
+Requires Python 3.10+. Runtime dependencies are Requests and Rich. Installing the
+checkout gives you a `firestorm` command; `python -m firestorm` and, inside the checkout,
+`python main.py` run the same program, and the examples below use the last form. The
+package is installed from source and is not published to a package index.
 
 ```sh
 git clone https://github.com/p4pryk/Firestorm.git
 cd Firestorm
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install .
 python -m unittest discover -v
 ```
 
@@ -103,7 +106,7 @@ screenshots use 132 columns; ordinary 80-column output was also checked.
 The default `--pack core` contains **26 reviewed inputs**, grouped into six
 small packs. The 14 research additions can also be selected together with
 `--pack research`. Each entry has a goal, delivery metadata, possible side effects and
-a controlled local fixture scenario in [probe_packs.json](probe_packs.json).
+a controlled local fixture scenario in [firestorm/probe_packs.json](firestorm/probe_packs.json).
 
 | Pack | Inputs | What it observes | Local fixture endpoint |
 |---|---:|---|---|
@@ -135,7 +138,7 @@ python main.py --url http://127.0.0.1:8765/normalization --pack normalization
 python main.py --url http://127.0.0.1:8765/boundary --pack boundaries
 ```
 
-`payloads.py` preserves the original 767 inputs in 29 categories for offline
+`firestorm/payloads.py` preserves the original 767 inputs in 29 categories for offline
 inspection. `--pack legacy` removes one exact per-category duplicate. Remaining
 cross-category and normalized similarities are intentionally visible to the audit:
 
@@ -171,7 +174,7 @@ the paper's WAF evaluation or claim its bypass results.
   inside one `q` value. A `q[]` name is not interpreted as an array by this client.
 
 The 14 inputs produce **18 probe deliveries plus 8 neutral controls** when run
-together. Every new input carries source links in `probe_packs.json`; the
+together. Every new input carries source links in `firestorm/probe_packs.json`; the
 [research record](docs/payload-research.json) lists selected sources and scope decisions.
 
 ```sh
@@ -217,7 +220,7 @@ instrumentation and separate authorized validation before making a security clai
 ### Additive signals
 
 Alongside the single `result`, each row carries a `signals` column: zero or more
-**additive observations** from the rule engine in [rules.py](rules.py). They add
+**additive observations** from the rule engine in [firestorm/rules.py](firestorm/rules.py). They add
 context; they never upgrade a row to a confirmed block or exploit. All thresholds and
 phrase lists live in that one small, auditable file.
 
@@ -443,11 +446,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**95 test cases pass locally on Python 3.13.** The suite includes
+**99 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **31 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **35 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -471,11 +474,12 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 31 feature cases cover repeated controls and their budget, the stability-adjusted
+The 35 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
-`--fail-on-change` exit codes and the live dashboard on a real pseudo-terminal (POSIX only).
+`--fail-on-change` exit codes, the package entry points (`--version`, `python -m firestorm`,
+bundled pack data, the `main.py` launcher) and the live dashboard on a real pseudo-terminal (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
 custom statuses, redirects, timeouts, pacing, rate-limit stops, delivery methods,

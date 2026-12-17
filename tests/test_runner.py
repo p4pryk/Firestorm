@@ -3,9 +3,9 @@ import io
 import threading
 import unittest
 
-from packs import PACKS, legacy_corpus, load_pack
-from payloads import PAYLOADS
-from runner import ScanConfig, csv_text, run_scan
+from firestorm.packs import PACKS, legacy_corpus, load_pack
+from firestorm.payloads import PAYLOADS
+from firestorm.runner import ScanConfig, csv_text, run_scan
 from tests.fixture import fixture
 
 

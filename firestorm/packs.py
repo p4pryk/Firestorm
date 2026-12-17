@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from payloads import PAYLOADS
+from .payloads import PAYLOADS
 
 PACKS = json.loads((Path(__file__).parent / "probe_packs.json").read_text(encoding="utf-8"))
 

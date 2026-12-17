@@ -9,8 +9,8 @@ import csv
 import json
 from collections import Counter
 
-from engine import FIELDS, VERSION
-from runner import csv_safe
+from .engine import FIELDS, VERSION
+from .runner import csv_safe
 
 COMPARED = ("status", "result", "comparison", "signals")
 # Timing is too noisy to treat as a change between two separate runs.

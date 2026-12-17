@@ -1,208 +1,35 @@
-"""Firestorm console interface for bounded HTTP response observations."""
+"""Checkout launcher: ``python main.py`` behaves exactly like the ``firestorm`` command.
 
-import argparse
-import fnmatch
-import json
-import math
+The names below are re-exported for scripts written against earlier versions.
+"""
+
 import sys
 
-from rich.console import Console
+from firestorm.cli import (
+    BODY_LIMIT,
+    FIELDS,
+    RESULTS,
+    ProbeClient,
+    detect_blocked,
+    main,
+    parse_args,
+    print_report,
+    send_payload,
+    validate_target,
+)
 
-# Preserve the small public helpers used by scripts and regression tests.
-from engine import BODY_LIMIT as BODY_LIMIT
-from engine import DELIVERY_NAMES, validate_target
-from engine import FIELDS as FIELDS
-from engine import RESULTS as RESULTS
-from engine import ProbeClient as ProbeClient
-from engine import detect_blocked as detect_blocked
-from engine import send_payload as send_payload
-from history import has_changes, load_previous
-from packs import PACKS, load_pack
-from payload_io import _audit_payloads, _load_extra_payloads_file, _merge_extra_payloads
-from payloads import PAYLOADS
-from rules import load_ruleset
-from runner import ScanConfig
-from terminal_ui import describe_pack, print_packs, print_plan, report, run_terminal
-
-
-def print_report(results, csv_path=None):
-    report(Console(), results, csv_path)
-
-
-def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Firestorm: HTTP observations, not exploit validation")
-    parser.add_argument("--url", help="Exact HTTP(S) lab endpoint (literal loopback by default)")
-    parser.add_argument("--host", help="Legacy literal IP/hostname; prefer --url")
-    parser.add_argument("--port", type=int, default=80)
-    parser.add_argument(
-        "--allow-remote", action="store_true", help="Explicitly permit an authorized remote lab"
-    )
-    parser.add_argument("--block-status", help="Comma-separated status signals; never confirms WAF action")
-    parser.add_argument("--timeout", type=float, default=5)
-    parser.add_argument("--interval", type=float, default=0.2, help="Minimum seconds between request starts")
-    parser.add_argument("--max-requests", type=int, default=100)
-    parser.add_argument("--category", action="append", help="Select a category; repeatable")
-    parser.add_argument("--probe", action="append", help="Keep inputs whose name matches this glob; repeatable")
-    parser.add_argument(
-        "--delivery", action="append", help="Keep only this delivery, e.g. GET+Query; repeatable"
-    )
-    parser.add_argument("--dry-run", action="store_true", help="Show the planned requests and send nothing")
-    parser.add_argument(
-        "--table",
-        choices=("all", "notable", "none"),
-        default="all",
-        help="Evidence rows to print; the CSV always has every row",
-    )
-    parser.add_argument("--markdown", help="Also write a Markdown summary to this path")
-    parser.add_argument(
-        "--fail-on-change", action="store_true", help="With --compare: exit 3 if anything changed"
-    )
-    parser.add_argument("--payloads-only", help="Use only this JSON/CSV/TXT input file")
-    parser.add_argument("--extra-payloads", action="append", default=[])
-    parser.add_argument("--audit-payloads", action="store_true")
-    parser.add_argument("--pack", default="core", choices=(*PACKS, "core", "research", "legacy"))
-    parser.add_argument("--no-baseline", action="store_true", help="Disable neutral controls")
-    parser.add_argument(
-        "--control-samples",
-        type=int,
-        default=1,
-        help="Send each neutral control 1-5 times to measure its own stability",
-    )
-    parser.add_argument("--rules", help="JSON file with extra denial phrases and signal thresholds")
-    parser.add_argument("--compare", help="Earlier Firestorm CSV; report what changed since that run")
-    parser.add_argument("--json", help="Also write a machine-readable JSON report to this path")
-    parser.add_argument("--list-packs", action="store_true", help="Show the shipped packs and exit")
-    parser.add_argument("--describe", action="store_true", help="Show every input of --pack and exit")
-    parser.add_argument("--save-terminal", help="Save the actual terminal rendering as SVG")
-    parser.add_argument("--plain", action="store_true", help="Disable terminal colors")
-    parser.add_argument("--csv", default="firestorm-results.csv")
-    parser.add_argument("--no-csv", action="store_true")
-    args = parser.parse_args(argv)
-    if args.audit_payloads or args.list_packs or args.describe:
-        return args
-    if args.url and args.host:
-        parser.error("choose --url or --host")
-    if not args.url and not args.host:
-        parser.error("--url is required")
-    if args.host:
-        host = args.host
-        if any(c in host for c in "/?#@"):
-            parser.error("--host must be a bare host")
-        if ":" in host and not host.startswith("["):
-            host = "[" + host + "]"
-        args.url = f"http://{host}:{args.port}/"
-    try:
-        validate_target(args.url, args.allow_remote)
-        if (
-            not math.isfinite(args.timeout)
-            or not math.isfinite(args.interval)
-            or args.timeout <= 0
-            or args.interval < 0
-            or args.max_requests <= 0
-            or not 1 <= args.control_samples <= 5
-        ):
-            raise ValueError(
-                "timeout/budget must be positive, interval nonnegative and control samples 1-5; "
-                "values must be finite"
-            )
-        args.block_status = (
-            {int(code) for code in args.block_status.split(",")} if args.block_status else set()
-        )
-        if any(code < 100 or code > 599 for code in args.block_status):
-            raise ValueError("block statuses must be between 100 and 599")
-        if args.fail_on_change and not args.compare:
-            raise ValueError("--fail-on-change needs --compare")
-        if args.delivery:
-            known = {name.lower(): name for name in DELIVERY_NAMES}
-            unknown = [name for name in args.delivery if name.lower() not in known]
-            if unknown:
-                raise ValueError("unknown delivery; choose from " + ", ".join(DELIVERY_NAMES))
-            args.delivery = frozenset(known[name.lower()] for name in args.delivery)
-    except ValueError as exc:
-        parser.error(str(exc))
-    return args
-
-
-def main(argv=None):
-    args = parse_args(argv)
-    if args.audit_payloads:
-        print(json.dumps(_audit_payloads(PAYLOADS), indent=2))
-        return 0
-    if args.list_packs:
-        aliases = {
-            "core": (load_pack("core"), "Default: every reviewed pack except demo."),
-            "research": (load_pack("research"), "The three parser-discrepancy packs together."),
-            "legacy": (load_pack("legacy"), "Opt-in legacy corpus. Disposable labs only."),
-        }
-        print_packs(Console(color_system=None if args.plain else "auto", highlight=False), PACKS, aliases)
-        return 0
-    if args.describe:
-        console = Console(color_system=None if args.plain else "auto", highlight=False)
-        describe_pack(console, args.pack, load_pack(args.pack))
-        return 0
-    try:
-        corpus = _load_extra_payloads_file(args.payloads_only) if args.payloads_only else load_pack(args.pack)
-        for path in args.extra_payloads:
-            corpus, _ = _merge_extra_payloads(corpus, _load_extra_payloads_file(path))
-        if args.category:
-            if set(args.category) - corpus.keys():
-                raise ValueError("unknown category")
-            corpus = {cat: values for cat, values in corpus.items() if cat in args.category}
-        if args.probe:
-            corpus = {
-                cat: [
-                    item
-                    for item in values
-                    if any(fnmatch.fnmatchcase(str(item.get("name", "")), glob) for glob in args.probe)
-                ]
-                for cat, values in corpus.items()
-            }
-            corpus = {cat: values for cat, values in corpus.items() if values}
-        if not any(corpus.values()):
-            raise ValueError("no valid payloads selected")
-        config = ScanConfig(
-            args.url,
-            args.timeout,
-            args.interval,
-            args.max_requests,
-            args.block_status,
-            baseline=not args.no_baseline,
-            control_samples=args.control_samples,
-            rules=load_ruleset(args.rules) if args.rules else None,
-            only_deliveries=args.delivery,
-        )
-        if args.dry_run:
-            console = Console(color_system=None if args.plain else "auto", highlight=False)
-            if not print_plan(console, config, corpus):
-                raise ValueError("no delivery matches the selection")
-            return 0
-        # Read the earlier run first: --compare and --csv may name the same file.
-        previous = load_previous(args.compare) if args.compare else None
-        outcome = run_terminal(
-            config,
-            corpus,
-            None if args.no_csv else args.csv,
-            args.plain,
-            args.save_terminal,
-            previous=previous,
-            json_path=args.json,
-            table=args.table,
-            markdown_path=args.markdown,
-        )
-    except KeyboardInterrupt:
-        print("\nInterrupted while preparing terminal output.", file=sys.stderr)
-        return 130
-    except (OSError, ValueError) as exc:
-        print(f"Input/output error: {exc}", file=sys.stderr)
-        return 2
-    if outcome["stop_reason"] == "cancelled":
-        return 130
-    if outcome["stop_reason"] == "rate_limited" or any(
-        row["result"] in {"transport_error", "server_error"} for row in outcome["rows"]
-    ):
-        return 1
-    return 3 if args.fail_on_change and has_changes(outcome["changes"]) else 0
-
+__all__ = [
+    "BODY_LIMIT",
+    "FIELDS",
+    "RESULTS",
+    "ProbeClient",
+    "detect_blocked",
+    "main",
+    "parse_args",
+    "print_report",
+    "send_payload",
+    "validate_target",
+]
 
 if __name__ == "__main__":
     sys.exit(main())
