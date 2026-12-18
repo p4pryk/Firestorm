@@ -1,4 +1,4 @@
-$ python main.py --url http://127.0.0.1:34687/boundary --pack boundaries --block-status 418 --interval 0.05 --csv examples/boundaries-results.csv --save-terminal docs/images/boundaries.svg
+$ python main.py --url http://127.0.0.1:38541/boundary --pack boundaries --block-status 418 --interval 0.05 --csv examples/boundaries-results.csv --save-terminal docs/images/boundaries.svg
 ╭─ FIRESTORM / 3.7.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │                                         ______________  _____________________  ____  __  ___                                     │
@@ -8,7 +8,7 @@ $ python main.py --url http://127.0.0.1:34687/boundary --pack boundaries --block
 │                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
 │                                                                                                                                  │
 ╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
-Endpoint http://127.0.0.1:34687/boundary
+Endpoint http://127.0.0.1:38541/boundary
 Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
   COMPLETED   ·   12 requests   ·   0.55s
 
@@ -23,7 +23,7 @@ Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share th
 │  ? ambiguous   ████████████████████████████████████████████       8   100%  │ │      MIN       MEDIAN       P95         MAX      │
 │                                                                             │ │      2ms         2ms        3ms         3ms      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                                  │
-                                                                                │                     █▁▁▁▁▁▁▁                     │
+                                                                                │                     ▁▁▁▁▁▁▁█                     │
                                                                                 │                                                  │
                                                                                 ╰──────────────────────────────────────────────────╯
                                                                                 ╭──────────────────── SIGNALS ─────────────────────╮
@@ -51,6 +51,7 @@ Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share th
   11   bounded_length_marker   POST+Form   ◆ 413   ? ambiguous         different status  100%   —                                   
   12   bounded_length_marker   POST+JSON   ◆ 413   ? ambiguous         different status  100%   —                                   
                                                                                                                                     
+  HTTP ● 2xx  ↪ 3xx  ◆ 4xx  ⨯ 429  ✖ 5xx   RESULT ⚑ block signal  · no block signal  ? ambiguous  ⚡ transport error  ⊘ skipped
 ╭─ EVIDENCE BOUNDARY ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │  UNCONFIRMED  HTTP status, denial text, reflection, header and baseline differences are observations.                            │
 │  Confirmed WAF blocks: not measured.   Confirmed exploits: not measured.                                                         │

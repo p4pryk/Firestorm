@@ -255,6 +255,9 @@ Unknown keys and out-of-range values are rejected before any request is sent. A 
 phrase is still only a signal. If the neutral control matches it too, comparisons are
 reported as `baseline_inconclusive`.
 
+`python main.py --explain-signals` prints this reference in the terminal with the
+thresholds currently in effect, including any `--rules` file. It sends nothing.
+
 Header inspection is behavioral and bounded: only `Location`, `WWW-Authenticate`,
 `Retry-After` and `Content-Type` are read. `Server` and other vendor-identifying
 headers are never captured, so the tool does not drift into product fingerprinting.
@@ -395,6 +398,7 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--table` | `auto` (default: all rows up to 150, notable beyond), `all`, `notable` or `none` |
 | `--profile` | JSON file of option defaults; options on the command line win |
 | `--list-packs`, `--describe` | Show the packs, or every input of `--pack`, and exit without networking |
+| `--explain-signals` | Show what each signal means, with `--rules` applied, and exit |
 | `--payloads-only` | Replace the selected pack with a local JSON/CSV/TXT/TSV file |
 | `--extra-payloads` | Repeatable imports with exact/near-duplicate suppression |
 | `--csv`, `--no-csv` | Output path (default `firestorm-results.csv`) or disable export |
@@ -462,11 +466,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**105 test cases pass locally on Python 3.13.** The suite includes
+**109 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **41 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **45 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -490,13 +494,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 41 feature cases cover repeated controls and their budget, the stability-adjusted
+The 45 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
-bundled pack data, the `main.py` launcher) and the live dashboard on a real pseudo-terminal (POSIX only).
+bundled pack data, the `main.py` launcher) the signal reference, and the live dashboard on a real pseudo-terminal, including Ctrl+C
+restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
 custom statuses, redirects, timeouts, pacing, rate-limit stops, delivery methods,

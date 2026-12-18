@@ -24,7 +24,7 @@ from rich.text import Text
 
 from .engine import VERSION, deliveries
 from .history import diff_runs, is_notable, json_report, markdown_report
-from .rules import SIGNAL_LABELS
+from .rules import SIGNAL_LABELS, signal_reference
 from .runner import csv_text, planned_requests, run_scan, schedule
 
 # Ember-on-slate palette. Hue AND glyph both carry meaning so the observation is
@@ -72,7 +72,6 @@ SIGNAL_STYLE = {
     "redirect": "#a69af8",
     "rate_limit": "#f26d5b",
     "server_error": "#f26d5b",
-    "oversized_body": "#7b879a",
 }
 EMBER = "#ff825b"
 SURFACE = "#384352"
@@ -409,6 +408,37 @@ def evidence_table(rows, width):
     return table
 
 
+def legend_line():
+    """One-line key for the glyphs used in the evidence table."""
+    text = Text("  HTTP ", style="#7b879a")
+    for glyph, label, style in (
+        ("●", "2xx", "#8aa0bd"),
+        ("↪", "3xx", "#a69af8"),
+        ("◆", "4xx", "#d1a35f"),
+        ("⨯", "429", "#f26d5b"),
+        ("✖", "5xx", "#f26d5b"),
+    ):
+        text.append(f"{glyph} {label}  ", style=style)
+    text.append(" RESULT ", style="#7b879a")
+    for key in ("block_signal", "no_block_signal", "ambiguous", "transport_error", "skipped"):
+        text.append(f"{GLYPHS[key]} {key.replace('_', ' ')}  ", style=COLORS[key])
+    text.rstrip()
+    return text
+
+
+def print_signal_reference(console, ruleset=None):
+    """Offline reference: every signal and the thresholds currently in effect."""
+    table = Table(box=box.SIMPLE_HEAD, expand=True, header_style="bold #93a2b7")
+    table.add_column("SIGNAL", no_wrap=True)
+    table.add_column("CSV CODE", no_wrap=True, style="#aeb7c6")
+    table.add_column("WHAT WAS OBSERVED", ratio=1)
+    for code, label, meaning in signal_reference(ruleset):
+        table.add_row(Text(f"● {label}", style=SIGNAL_STYLE.get(code, "#7b879a")), code, meaning)
+    print_banner(console)
+    console.print(table)
+    console.print(boundary_panel())
+
+
 def boundary_panel():
     return Panel(
         Text.from_markup(
@@ -448,6 +478,7 @@ def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"
     shown = rows if table == "all" else [row for row in rows if is_notable(row)] if table == "notable" else []
     if shown:
         console.print(evidence_table(shown, width))
+        console.print(legend_line())
     if len(shown) < len(rows):
         hidden = len(rows) - len(shown)
         why = "unremarkable rows hidden" if table == "notable" else "rows hidden"

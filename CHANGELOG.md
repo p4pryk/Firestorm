@@ -8,7 +8,10 @@
 - Add `--profile FILE`: JSON option defaults for a shared lab setup. A profile cannot set
   `allow-remote` or name another profile.
 - `--save-terminal` writes self-contained HTML when the path ends in `.html`.
-- Add 6 tests (105 total), including a 400-row report width check.
+- Add `--explain-signals`: an offline reference of every signal with the thresholds in effect.
+- Add a one-line glyph legend under the evidence table.
+- Add 10 tests (109 total), including a 400-row report width check and Ctrl+C during the
+  live dashboard.
 
 ## 3.6.0 — Unreleased
 

@@ -23,7 +23,14 @@ from .payload_io import _audit_payloads, _load_extra_payloads_file, _merge_extra
 from .payloads import PAYLOADS
 from .rules import load_ruleset
 from .runner import ScanConfig
-from .terminal_ui import describe_pack, print_packs, print_plan, report, run_terminal
+from .terminal_ui import (
+    describe_pack,
+    print_packs,
+    print_plan,
+    print_signal_reference,
+    report,
+    run_terminal,
+)
 
 
 def print_report(results, csv_path=None):
@@ -115,6 +122,9 @@ def parse_args(argv):
     parser.add_argument("--json", help="Also write a machine-readable JSON report to this path")
     parser.add_argument("--list-packs", action="store_true", help="Show the shipped packs and exit")
     parser.add_argument("--describe", action="store_true", help="Show every input of --pack and exit")
+    parser.add_argument(
+        "--explain-signals", action="store_true", help="Show what each signal means (with --rules applied)"
+    )
     parser.add_argument("--save-terminal", help="Save the terminal rendering as SVG, or HTML for .html")
     parser.add_argument("--profile", help="JSON file of option defaults; command-line options win")
     parser.add_argument("--plain", action="store_true", help="Disable terminal colors")
@@ -126,7 +136,7 @@ def parse_args(argv):
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     args = parser.parse_args(argv)
-    if args.audit_payloads or args.list_packs or args.describe:
+    if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
         return args
     if args.url and args.host:
         parser.error("choose --url or --host")
@@ -183,6 +193,14 @@ def main(argv=None):
             "legacy": (load_pack("legacy"), "Opt-in legacy corpus. Disposable labs only."),
         }
         print_packs(Console(color_system=None if args.plain else "auto", highlight=False), PACKS, aliases)
+        return 0
+    if args.explain_signals:
+        console = Console(color_system=None if args.plain else "auto", highlight=False)
+        try:
+            print_signal_reference(console, load_ruleset(args.rules) if args.rules else None)
+        except (OSError, ValueError) as exc:
+            print(f"Input/output error: {exc}", file=sys.stderr)
+            return 2
         return 0
     if args.describe:
         console = Console(color_system=None if args.plain else "auto", highlight=False)

@@ -5,9 +5,12 @@ import csv
 import io
 import json
 import os
+import select
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -418,6 +421,32 @@ class LargeRunAndProfileTests(FixtureCase):
         self.assertNotIn("<script", html.lower())
 
 
+class ReferenceTests(FixtureCase):
+    def test_every_signal_has_a_meaning(self):
+        reference = rules.signal_reference()
+        self.assertEqual([code for code, _, _ in reference], list(rules.SIGNAL_LABELS))
+        self.assertTrue(all(meaning for _, _, meaning in reference))
+
+    def test_explain_signals_reflects_rules_and_sends_nothing(self):
+        before = len(self.server.hits)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rules.json"
+            path.write_text(json.dumps({"divergence_ratio": 0.5, "latency_floor_ms": 750}), encoding="utf-8")
+            code, out, _ = self.cli("--explain-signals", "--rules", str(path), "--plain")
+            bad = self.cli("--explain-signals", "--rules", str(Path(directory) / "missing.json"))[0]
+        self.assertEqual((code, bad), (0, 2))
+        self.assertIn("below 0.50", out)
+        self.assertIn("750 ms", out)
+        self.assertIn("Informational only", out)
+        self.assertEqual(len(self.server.hits), before)
+
+    def test_report_has_a_glyph_legend(self):
+        code, out, _ = self.cli("--url", self.url, "--pack", "reflection", "--interval", "0", "--no-csv", "--plain")
+        self.assertEqual(code, 0)
+        self.assertIn("● 2xx", out)
+        self.assertIn("⚑ block signal", out)
+
+
 class PackagingTests(FixtureCase):
     def run_module(self, *args):
         return subprocess.run(
@@ -495,6 +524,52 @@ class DashboardTtyTests(FixtureCase):
         self.assertIn("RUN SUMMARY", report)
         self.assertIn("EVIDENCE BOUNDARY", report)
         self.assertNotIn("Traceback", output)
+
+    def test_ctrl_c_restores_the_terminal_and_keeps_completed_rows(self):
+        import pty
+
+        with tempfile.TemporaryDirectory() as directory:
+            results = Path(directory) / "run.csv"
+            master, slave = pty.openpty()
+            env = {**os.environ, "COLUMNS": "120", "LINES": "40", "TERM": "xterm-256color"}
+            env.pop("NO_COLOR", None)
+            args = [sys.executable, "main.py", "--url", self.url, "--pack", "core"]
+            args += ["--interval", "0.3", "--csv", str(results)]
+            process = subprocess.Popen(
+                args, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=Path(__file__).parent.parent
+            )
+            os.close(slave)
+            output, started, interrupted = b"", time.monotonic(), False
+            try:
+                while time.monotonic() - started < 30:
+                    if not interrupted and b"LIVE FEED" in output and time.monotonic() - started > 1.5:
+                        process.send_signal(signal.SIGINT)
+                        interrupted = True
+                    if select.select([master], [], [], 0.2)[0]:
+                        try:
+                            data = os.read(master, 65536)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        output += data
+                    elif process.poll() is not None:
+                        break
+                code = process.wait(timeout=20)
+            finally:
+                os.close(master)
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            text = output.decode("utf-8", errors="replace")
+            saved = results.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(interrupted)
+        self.assertEqual(code, 130, text[-2000:])
+        self.assertIn("\x1b[?1049l", text)
+        self.assertIn("CANCELLED", text.rsplit("\x1b[?1049l", 1)[1])
+        self.assertNotIn("Traceback", text)
+        self.assertGreater(len(saved), 1)
+        self.assertLess(len(saved), 60)
 
 
 if __name__ == "__main__":
