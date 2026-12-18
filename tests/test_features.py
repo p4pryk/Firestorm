@@ -333,6 +333,91 @@ class WorkflowTests(FixtureCase):
         self.assertIn("--compare", err)
 
 
+class LargeRunAndProfileTests(FixtureCase):
+    def profile(self, directory, data):
+        path = Path(directory) / "profile.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return str(path)
+
+    def test_sparkline_is_bounded_and_keeps_peaks(self):
+        from firestorm.terminal_ui import SPARK_WIDTH, _buckets, _sparkline
+
+        values = [1] * 500
+        values[250] = 90
+        self.assertLessEqual(len(_sparkline(values)), SPARK_WIDTH)
+        self.assertEqual(max(_buckets(values)), 90)
+        self.assertEqual(_buckets([3, 1, 2]), [3, 1, 2])
+        self.assertEqual(_sparkline([]), "")
+
+    def test_large_run_report_fits_the_terminal_and_trims_the_table(self):
+        from rich.console import Console
+
+        from firestorm.terminal_ui import report
+
+        row = {"phase": "probe", "category": "c", "method": "GET+Query", "status": 200, "elapsed_ms": 2}
+        row.update(result="no_block_signal", comparison="same_sample", signals="")
+        rows = [{**row, "id": index, "name": f"probe_{index}"} for index in range(1, 401)]
+        rows[9].update(result="ambiguous", status=403, comparison="different_sample")
+        console = Console(width=100, record=True, color_system=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            report(console, rows, table="auto")
+        lines = console.export_text().splitlines()
+        self.assertLessEqual(max(len(line) for line in lines), 100)
+        self.assertLess(len(lines), 60)
+        text = "\n".join(lines)
+        self.assertIn("probe_10", text)
+        self.assertIn("399 unremarkable rows hidden", text)
+        self.assertIn("automatic above 150 rows", text)
+        self.assertIn("PEAK PER BUCKET", text)
+
+    def test_small_run_prints_every_row_by_default(self):
+        code, out, _ = self.cli("--url", self.url, "--pack", "reflection", "--interval", "0", "--no-csv", "--plain")
+        self.assertEqual(code, 0)
+        self.assertNotIn("rows hidden", out)
+        self.assertIn("same sample", out)
+
+    def test_profile_supplies_defaults_and_command_line_wins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = {"url": self.url, "pack": "reflection", "max-requests": 40, "block_status": [403, 418]}
+            data.update(delivery=["GET+Query"], no_csv=True, plain=True)
+            path = self.profile(directory, data)
+            args = main.parse_args(["--profile", path, "--max-requests", "5"])
+            self.assertEqual((args.url, args.pack, args.max_requests), (self.url, "reflection", 5))
+            self.assertEqual(args.block_status, {403, 418})
+            self.assertEqual(args.delivery, frozenset({"GET+Query"}))
+            code, out, _ = self.cli("--profile", path, "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("3 of 3 planned", out)
+
+    def test_profile_cannot_widen_scope_or_use_unknown_options(self):
+        bad = [{"allow-remote": True}, {"profile": "x.json"}, {"nonsense": 1}, {"plain": "yes"}, ["url"]]
+        bad += [{"url": None}, {"timeout": {"a": 1}}]
+        with tempfile.TemporaryDirectory() as directory:
+            for data in bad:
+                with self.subTest(data=data):
+                    code, _, err = self.cli("--profile", self.profile(directory, data), "--url", self.url)
+                    self.assertEqual(code, 2)
+                    self.assertIn("profile", err)
+            remote = self.profile(directory, {"url": "http://example.invalid/"})
+            code, _, err = self.cli("--profile", remote)
+            self.assertEqual(code, 2)
+            self.assertIn("--allow-remote", err)
+            self.assertEqual(self.cli("--profile", str(Path(directory) / "missing.json"))[0], 2)
+
+    def test_html_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.html"
+            code, _, _ = self.cli(
+                "--url", self.url, "--pack", "reflection", "--interval", "0", "--no-csv",
+                "--save-terminal", str(path),
+            )
+            html = path.read_text(encoding="utf-8")
+        self.assertEqual(code, 0)
+        self.assertIn("RUN SUMMARY", html)
+        self.assertIn("<html", html.lower())
+        self.assertNotIn("<script", html.lower())
+
+
 class PackagingTests(FixtureCase):
     def run_module(self, *args):
         return subprocess.run(

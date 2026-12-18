@@ -129,7 +129,20 @@ def _hbar(value, peak, width):
     return bar
 
 
+SPARK_WIDTH = 40
+AUTO_TABLE_ROWS = 150
+
+
+def _buckets(values, width=SPARK_WIDTH):
+    """Downsample to at most ``width`` points, keeping each bucket's peak."""
+    if len(values) <= width:
+        return list(values)
+    size = -(-len(values) // width)
+    return [max(values[start : start + size]) for start in range(0, len(values), size)]
+
+
 def _sparkline(values):
+    values = _buckets(values)
     if not values:
         return ""
     low, high = min(values), max(values)
@@ -226,7 +239,7 @@ def latency_panel(probes):
     return Panel(
         Group(stats, Text(""), Align.center(spark)),
         border_style=SURFACE,
-        title="LATENCY  /  PER-PROBE SPARKLINE",
+        title="LATENCY  /  PER-PROBE SPARKLINE" if len(times) <= SPARK_WIDTH else "LATENCY  /  PEAK PER BUCKET",
         title_align="left",
         padding=(1, 2),
     )
@@ -412,6 +425,9 @@ def boundary_panel():
 
 
 def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"):
+    automatic = table == "auto"
+    if automatic:
+        table = "all" if len(rows) <= AUTO_TABLE_ROWS else "notable"
     probes = [row for row in rows if row.get("phase") != "baseline"]
     controls = [row for row in rows if row.get("phase") == "baseline"]
     width = console.width
@@ -435,7 +451,8 @@ def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"
     if len(shown) < len(rows):
         hidden = len(rows) - len(shown)
         why = "unremarkable rows hidden" if table == "notable" else "rows hidden"
-        console.print(f"[dim]  {hidden} {why} by --table {table}; the CSV has every row.[/]")
+        note = f" (automatic above {AUTO_TABLE_ROWS} rows; use --table all)" if automatic else ""
+        console.print(f"[dim]  {hidden} {why} by --table {table}{note}; the CSV has every row.[/]")
     if changes is not None:
         console.print(changes_panel(changes))
     console.print(boundary_panel())
@@ -689,5 +706,8 @@ def run_terminal(
         Path(json_path).write_text(json_report(config, outcome, changes), encoding="utf-8")
         console.print("[dim]JSON saved:[/]", Text(str(json_path)))
     if screenshot:
-        console.save_svg(screenshot, title="Firestorm · actual local fixture run")
+        if str(screenshot).lower().endswith((".html", ".htm")):
+            console.save_html(screenshot, inline_styles=True)
+        else:
+            console.save_svg(screenshot, title="Firestorm · actual local fixture run")
     return outcome
