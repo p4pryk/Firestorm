@@ -1,0 +1,11 @@
+{
+  "url": "http://127.0.0.1:8765/marker",
+  "pack": "reflection",
+  "interval": 0.05,
+  "max-requests": 40,
+  "control-samples": 2,
+  "block-status": [403, 418],
+  "delivery": ["GET+Query", "POST+JSON"],
+  "table": "notable",
+  "csv": "reflection-results.csv"
+}

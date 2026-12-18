@@ -5,9 +5,12 @@ import csv
 import io
 import json
 import os
+import select
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -333,6 +336,117 @@ class WorkflowTests(FixtureCase):
         self.assertIn("--compare", err)
 
 
+class LargeRunAndProfileTests(FixtureCase):
+    def profile(self, directory, data):
+        path = Path(directory) / "profile.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return str(path)
+
+    def test_sparkline_is_bounded_and_keeps_peaks(self):
+        from firestorm.terminal_ui import SPARK_WIDTH, _buckets, _sparkline
+
+        values = [1] * 500
+        values[250] = 90
+        self.assertLessEqual(len(_sparkline(values)), SPARK_WIDTH)
+        self.assertEqual(max(_buckets(values)), 90)
+        self.assertEqual(_buckets([3, 1, 2]), [3, 1, 2])
+        self.assertEqual(_sparkline([]), "")
+
+    def test_large_run_report_fits_the_terminal_and_trims_the_table(self):
+        from rich.console import Console
+
+        from firestorm.terminal_ui import report
+
+        row = {"phase": "probe", "category": "c", "method": "GET+Query", "status": 200, "elapsed_ms": 2}
+        row.update(result="no_block_signal", comparison="same_sample", signals="")
+        rows = [{**row, "id": index, "name": f"probe_{index}"} for index in range(1, 401)]
+        rows[9].update(result="ambiguous", status=403, comparison="different_sample")
+        console = Console(width=100, record=True, color_system=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            report(console, rows, table="auto")
+        lines = console.export_text().splitlines()
+        self.assertLessEqual(max(len(line) for line in lines), 100)
+        self.assertLess(len(lines), 60)
+        text = "\n".join(lines)
+        self.assertIn("probe_10", text)
+        self.assertIn("399 unremarkable rows hidden", text)
+        self.assertIn("automatic above 150 rows", text)
+        self.assertIn("PEAK PER BUCKET", text)
+
+    def test_small_run_prints_every_row_by_default(self):
+        code, out, _ = self.cli("--url", self.url, "--pack", "reflection", "--interval", "0", "--no-csv", "--plain")
+        self.assertEqual(code, 0)
+        self.assertNotIn("rows hidden", out)
+        self.assertIn("same sample", out)
+
+    def test_profile_supplies_defaults_and_command_line_wins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = {"url": self.url, "pack": "reflection", "max-requests": 40, "block_status": [403, 418]}
+            data.update(delivery=["GET+Query"], no_csv=True, plain=True)
+            path = self.profile(directory, data)
+            args = main.parse_args(["--profile", path, "--max-requests", "5"])
+            self.assertEqual((args.url, args.pack, args.max_requests), (self.url, "reflection", 5))
+            self.assertEqual(args.block_status, {403, 418})
+            self.assertEqual(args.delivery, frozenset({"GET+Query"}))
+            code, out, _ = self.cli("--profile", path, "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("3 of 3 planned", out)
+
+    def test_profile_cannot_widen_scope_or_use_unknown_options(self):
+        bad = [{"allow-remote": True}, {"profile": "x.json"}, {"nonsense": 1}, {"plain": "yes"}, ["url"]]
+        bad += [{"url": None}, {"timeout": {"a": 1}}]
+        with tempfile.TemporaryDirectory() as directory:
+            for data in bad:
+                with self.subTest(data=data):
+                    code, _, err = self.cli("--profile", self.profile(directory, data), "--url", self.url)
+                    self.assertEqual(code, 2)
+                    self.assertIn("profile", err)
+            remote = self.profile(directory, {"url": "http://example.invalid/"})
+            code, _, err = self.cli("--profile", remote)
+            self.assertEqual(code, 2)
+            self.assertIn("--allow-remote", err)
+            self.assertEqual(self.cli("--profile", str(Path(directory) / "missing.json"))[0], 2)
+
+    def test_html_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.html"
+            code, _, _ = self.cli(
+                "--url", self.url, "--pack", "reflection", "--interval", "0", "--no-csv",
+                "--save-terminal", str(path),
+            )
+            html = path.read_text(encoding="utf-8")
+        self.assertEqual(code, 0)
+        self.assertIn("RUN SUMMARY", html)
+        self.assertIn("<html", html.lower())
+        self.assertNotIn("<script", html.lower())
+
+
+class ReferenceTests(FixtureCase):
+    def test_every_signal_has_a_meaning(self):
+        reference = rules.signal_reference()
+        self.assertEqual([code for code, _, _ in reference], list(rules.SIGNAL_LABELS))
+        self.assertTrue(all(meaning for _, _, meaning in reference))
+
+    def test_explain_signals_reflects_rules_and_sends_nothing(self):
+        before = len(self.server.hits)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rules.json"
+            path.write_text(json.dumps({"divergence_ratio": 0.5, "latency_floor_ms": 750}), encoding="utf-8")
+            code, out, _ = self.cli("--explain-signals", "--rules", str(path), "--plain")
+            bad = self.cli("--explain-signals", "--rules", str(Path(directory) / "missing.json"))[0]
+        self.assertEqual((code, bad), (0, 2))
+        self.assertIn("below 0.50", out)
+        self.assertIn("750 ms", out)
+        self.assertIn("Informational only", out)
+        self.assertEqual(len(self.server.hits), before)
+
+    def test_report_has_a_glyph_legend(self):
+        code, out, _ = self.cli("--url", self.url, "--pack", "reflection", "--interval", "0", "--no-csv", "--plain")
+        self.assertEqual(code, 0)
+        self.assertIn("● 2xx", out)
+        self.assertIn("⚑ block signal", out)
+
+
 class PackagingTests(FixtureCase):
     def run_module(self, *args):
         return subprocess.run(
@@ -410,6 +524,52 @@ class DashboardTtyTests(FixtureCase):
         self.assertIn("RUN SUMMARY", report)
         self.assertIn("EVIDENCE BOUNDARY", report)
         self.assertNotIn("Traceback", output)
+
+    def test_ctrl_c_restores_the_terminal_and_keeps_completed_rows(self):
+        import pty
+
+        with tempfile.TemporaryDirectory() as directory:
+            results = Path(directory) / "run.csv"
+            master, slave = pty.openpty()
+            env = {**os.environ, "COLUMNS": "120", "LINES": "40", "TERM": "xterm-256color"}
+            env.pop("NO_COLOR", None)
+            args = [sys.executable, "main.py", "--url", self.url, "--pack", "core"]
+            args += ["--interval", "0.3", "--csv", str(results)]
+            process = subprocess.Popen(
+                args, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=Path(__file__).parent.parent
+            )
+            os.close(slave)
+            output, started, interrupted = b"", time.monotonic(), False
+            try:
+                while time.monotonic() - started < 30:
+                    if not interrupted and b"LIVE FEED" in output and time.monotonic() - started > 1.5:
+                        process.send_signal(signal.SIGINT)
+                        interrupted = True
+                    if select.select([master], [], [], 0.2)[0]:
+                        try:
+                            data = os.read(master, 65536)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        output += data
+                    elif process.poll() is not None:
+                        break
+                code = process.wait(timeout=20)
+            finally:
+                os.close(master)
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            text = output.decode("utf-8", errors="replace")
+            saved = results.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(interrupted)
+        self.assertEqual(code, 130, text[-2000:])
+        self.assertIn("\x1b[?1049l", text)
+        self.assertIn("CANCELLED", text.rsplit("\x1b[?1049l", 1)[1])
+        self.assertNotIn("Traceback", text)
+        self.assertGreater(len(saved), 1)
+        self.assertLess(len(saved), 60)
 
 
 if __name__ == "__main__":

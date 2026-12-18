@@ -98,7 +98,7 @@ python -m examples.record_demo
 
 Rich renders the wordmark, live progress, summary and result tables directly in
 the terminal. `--plain` disables colors; `--save-terminal output.svg` saves the
-actual rendering. Narrow terminals use a compact wordmark. The documented
+actual rendering, and a path ending in `.html` saves a self-contained HTML page instead. Narrow terminals use a compact wordmark. The documented
 screenshots use 132 columns; ordinary 80-column output was also checked.
 
 ## Focused probe packs
@@ -255,6 +255,9 @@ Unknown keys and out-of-range values are rejected before any request is sent. A 
 phrase is still only a signal. If the neutral control matches it too, comparisons are
 reported as `baseline_inconclusive`.
 
+`python main.py --explain-signals` prints this reference in the terminal with the
+thresholds currently in effect, including any `--rules` file. It sends nothing.
+
 Header inspection is behavioral and bounded: only `Location`, `WWW-Authenticate`,
 `Retry-After` and `Content-Type` are read. `Server` and other vendor-identifying
 headers are never captured, so the tool does not drift into product fingerprinting.
@@ -331,6 +334,20 @@ python main.py --url http://127.0.0.1:8765/marker --pack reflection --table none
   --csv baseline.csv --compare baseline.csv --fail-on-change --markdown report.md
 ```
 
+## Profiles
+
+`--profile FILE` reads option defaults from a JSON object, so a team can share one lab
+setup. Keys are the long option names; see
+[examples/profile.example.json](examples/profile.example.json). Anything given on the
+command line overrides the profile, and repeatable options add to it.
+
+```sh
+python main.py --profile examples/profile.example.json --dry-run
+```
+
+A profile cannot set `allow-remote` or name another profile: a remote target always needs
+`--allow-remote` typed on the command line. Unknown keys are rejected before any request.
+
 ## Plan and narrow a run
 
 `--dry-run` prints the exact request order, including neutral controls, and marks what
@@ -349,7 +366,8 @@ keeps only the named delivery methods (`GET+Query`, `POST+Form`, `POST+JSON`, `P
 python main.py --url http://127.0.0.1:8765/marker --probe '*_marker' --delivery GET+Query
 ```
 
-`--table notable` prints only rows worth reading first: anything other than a probe that
+By default (`--table auto`) every row is printed for runs of up to 150 rows, and larger
+runs print the notable rows only. `--table notable` prints only rows worth reading first: anything other than a probe that
 quietly matched its control. `--table none` prints the summary panels alone. The CSV and
 JSON always contain every row.
 
@@ -377,12 +395,14 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--fail-on-change` | With `--compare`: exit 3 if anything changed |
 | `--probe`, `--delivery` | Repeatable filters by input-name glob and delivery method |
 | `--dry-run` | Print the planned requests and send nothing |
-| `--table` | `all` (default), `notable` or `none`: which evidence rows to print |
+| `--table` | `auto` (default: all rows up to 150, notable beyond), `all`, `notable` or `none` |
+| `--profile` | JSON file of option defaults; options on the command line win |
 | `--list-packs`, `--describe` | Show the packs, or every input of `--pack`, and exit without networking |
+| `--explain-signals` | Show what each signal means, with `--rules` applied, and exit |
 | `--payloads-only` | Replace the selected pack with a local JSON/CSV/TXT/TSV file |
 | `--extra-payloads` | Repeatable imports with exact/near-duplicate suppression |
 | `--csv`, `--no-csv` | Output path (default `firestorm-results.csv`) or disable export |
-| `--plain`, `--save-terminal` | Colorless output or an SVG recording of actual terminal output |
+| `--plain`, `--save-terminal` | Colorless output, or an SVG (or `.html`) recording of actual terminal output |
 
 Redirects, environment proxies, `.netrc` authentication, automatic retries and
 cookie carryover are disabled. TLS verification remains enabled. A 429, including
@@ -446,11 +466,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**99 test cases pass locally on Python 3.13.** The suite includes
+**109 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **35 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **45 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -474,12 +494,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 35 feature cases cover repeated controls and their budget, the stability-adjusted
+The 45 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
-`--fail-on-change` exit codes, the package entry points (`--version`, `python -m firestorm`,
-bundled pack data, the `main.py` launcher) and the live dashboard on a real pseudo-terminal (POSIX only).
+`--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
+(including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
+bundled pack data, the `main.py` launcher) the signal reference, and the live dashboard on a real pseudo-terminal, including Ctrl+C
+restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
 custom statuses, redirects, timeouts, pacing, rate-limit stops, delivery methods,

@@ -149,12 +149,34 @@ SIGNAL_LABELS = {
     "auth_challenge": "auth challenge",
     "retry_after": "retry-after",
     "reflected": "input reflected",
-    "oversized_body": "body truncated",
     "vendor_string": "vendor string",
     "content_type_shift": "content-type shift",
     "body_divergence": "body divergence",
     "latency_outlier": "latency outlier",
 }
+
+
+def signal_reference(ruleset=None):
+    """``(code, label, meaning)`` for every signal, with the thresholds in effect."""
+    rules = ruleset or DEFAULT_RULES
+    floor, factor = rules.latency_floor_ms, rules.latency_factor
+    meanings = {
+        "denial_phrase": f"One of {len(rules.denial_phrases)} denial phrases is in the sampled body. "
+        "Application text or a reflected probe can match too.",
+        "configured_status": "The status is one you passed to --block-status.",
+        "reflected": "The probe's longest marker token (6+ characters) is in the sampled body.",
+        "auth_challenge": "HTTP 401/403/406, or a WWW-Authenticate header.",
+        "retry_after": "A Retry-After header is present.",
+        "rate_limit": "HTTP 429. The run stops; the source is unknown.",
+        "redirect": "HTTP 3xx. Never followed.",
+        "server_error": "HTTP 5xx from the server or an intermediary.",
+        "content_type_shift": "The content-type family differs from the neutral control's.",
+        "body_divergence": f"Body similarity to the control is below {rules.divergence_ratio:.2f} "
+        f"(or below the control's own stability minus {STABILITY_MARGIN:.2f}).",
+        "latency_outlier": f"At least {floor:g} ms and at least {factor:g}x the control's time.",
+        "vendor_string": "A vendor name is in the body. Informational only; never a block signal.",
+    }
+    return [(code, label, meanings[code]) for code, label in SIGNAL_LABELS.items()]
 
 
 def content_type_class(content_type: str | None) -> str:

@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.7.0 — Unreleased
+
+- Fix the latency sparkline on large runs: it wrapped over many lines; it is now
+  downsampled to 40 points, keeping each bucket's peak.
+- `--table auto` is the new default: all rows up to 150, notable rows beyond.
+- Add `--profile FILE`: JSON option defaults for a shared lab setup. A profile cannot set
+  `allow-remote` or name another profile.
+- `--save-terminal` writes self-contained HTML when the path ends in `.html`.
+- Add `--explain-signals`: an offline reference of every signal with the thresholds in effect.
+- Add a one-line glyph legend under the evidence table.
+- Add 10 tests (109 total), including a 400-row report width check and Ctrl+C during the
+  live dashboard.
+
 ## 3.6.0 — Unreleased
 
 - Package the tool: modules move into a `firestorm/` package with `probe_packs.json` as

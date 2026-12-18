@@ -23,11 +23,56 @@ from .payload_io import _audit_payloads, _load_extra_payloads_file, _merge_extra
 from .payloads import PAYLOADS
 from .rules import load_ruleset
 from .runner import ScanConfig
-from .terminal_ui import describe_pack, print_packs, print_plan, report, run_terminal
+from .terminal_ui import (
+    describe_pack,
+    print_packs,
+    print_plan,
+    print_signal_reference,
+    report,
+    run_terminal,
+)
 
 
 def print_report(results, csv_path=None):
     report(Console(), results, csv_path)
+
+
+# A shared file must not widen the scope or pull in further files on its own.
+PROFILE_FORBIDDEN = {"profile", "allow_remote", "help", "version"}
+
+
+def profile_arguments(parser, argv):
+    """Turn ``--profile FILE`` into leading arguments, so explicit options win."""
+    finder = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    finder.add_argument("--profile")
+    path = finder.parse_known_args(argv)[0].profile
+    if not path:
+        return []
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError("profile: expected a JSON object of option names")
+    flags = {action.dest: action for action in parser._actions if action.option_strings}
+    extra = []
+    for key, value in data.items():
+        dest = str(key).lstrip("-").replace("-", "_")
+        action = flags.get(dest)
+        if action is None or dest in PROFILE_FORBIDDEN:
+            raise ValueError(f"profile: option {key!r} is unknown or not allowed in a profile")
+        option = action.option_strings[0]
+        if action.nargs == 0:
+            if not isinstance(value, bool):
+                raise ValueError(f"profile: {key!r} must be true or false")
+            extra += [option] if value else []
+            continue
+        values = value if isinstance(value, list) else [value]
+        if isinstance(value, list) and not isinstance(action, argparse._AppendAction):
+            values = [",".join(str(item) for item in value)]
+        for item in values:
+            if isinstance(item, (bool, dict, list)) or item is None:
+                raise ValueError(f"profile: {key!r} has an unsupported value")
+            extra.append(f"{option}={item}")
+    return extra
 
 
 def parse_args(argv):
@@ -53,8 +98,8 @@ def parse_args(argv):
     parser.add_argument("--dry-run", action="store_true", help="Show the planned requests and send nothing")
     parser.add_argument(
         "--table",
-        choices=("all", "notable", "none"),
-        default="all",
+        choices=("auto", "all", "notable", "none"),
+        default="auto",
         help="Evidence rows to print; the CSV always has every row",
     )
     parser.add_argument("--markdown", help="Also write a Markdown summary to this path")
@@ -77,12 +122,21 @@ def parse_args(argv):
     parser.add_argument("--json", help="Also write a machine-readable JSON report to this path")
     parser.add_argument("--list-packs", action="store_true", help="Show the shipped packs and exit")
     parser.add_argument("--describe", action="store_true", help="Show every input of --pack and exit")
-    parser.add_argument("--save-terminal", help="Save the actual terminal rendering as SVG")
+    parser.add_argument(
+        "--explain-signals", action="store_true", help="Show what each signal means (with --rules applied)"
+    )
+    parser.add_argument("--save-terminal", help="Save the terminal rendering as SVG, or HTML for .html")
+    parser.add_argument("--profile", help="JSON file of option defaults; command-line options win")
     parser.add_argument("--plain", action="store_true", help="Disable terminal colors")
     parser.add_argument("--csv", default="firestorm-results.csv")
     parser.add_argument("--no-csv", action="store_true")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        argv = profile_arguments(parser, argv) + argv
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     args = parser.parse_args(argv)
-    if args.audit_payloads or args.list_packs or args.describe:
+    if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
         return args
     if args.url and args.host:
         parser.error("choose --url or --host")
@@ -139,6 +193,14 @@ def main(argv=None):
             "legacy": (load_pack("legacy"), "Opt-in legacy corpus. Disposable labs only."),
         }
         print_packs(Console(color_system=None if args.plain else "auto", highlight=False), PACKS, aliases)
+        return 0
+    if args.explain_signals:
+        console = Console(color_system=None if args.plain else "auto", highlight=False)
+        try:
+            print_signal_reference(console, load_ruleset(args.rules) if args.rules else None)
+        except (OSError, ValueError) as exc:
+            print(f"Input/output error: {exc}", file=sys.stderr)
+            return 2
         return 0
     if args.describe:
         console = Console(color_system=None if args.plain else "auto", highlight=False)
