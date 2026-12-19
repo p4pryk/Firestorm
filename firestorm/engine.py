@@ -12,7 +12,7 @@ from . import __version__, rules
 VERSION = __version__
 # Response headers worth recording. Behavioral only: no Server/Via vendor values
 # are captured, so the tool never drifts into product fingerprinting.
-OBSERVED_HEADERS = ("location", "www-authenticate", "retry-after", "content-type")
+OBSERVED_HEADERS = ("location", "www-authenticate", "retry-after", "content-type", "age")
 RESULTS = (
     "block_signal",
     "no_block_signal",
@@ -43,9 +43,26 @@ FIELDS = (
     "signals",
     "similarity",
     "control_stability",
+    "response_group",
 )
 BODY_LIMIT = 65536
 DELIVERY_NAMES = ("GET+Query", "POST+Form", "POST+JSON", "POST+XML", "GET+Cookie", "GET+Header")
+
+
+def transport_signal(exc):
+    """Name the kind of transport failure. It describes the failure, not its cause."""
+    if isinstance(exc, requests.exceptions.SSLError):
+        code, detail = "tls_error", "TLS failure"
+    elif isinstance(exc, requests.exceptions.Timeout):
+        code, detail = "timeout", "no headers in time"
+    elif isinstance(exc, requests.exceptions.ConnectionError):
+        text = str(exc).lower()
+        closed = any(mark in text for mark in ("reset", "aborted", "remotedisconnected", "closed connection"))
+        code = "connection_reset" if closed else "connection_failed"
+        detail = "closed before headers" if closed else "not established"
+    else:
+        return ()
+    return (rules.Signal(code, rules.SIGNAL_LABELS[code], detail),)
 
 
 def detect_blocked(status_code, body, custom_block_status=None):
@@ -131,10 +148,22 @@ class ProbeClient:
             row.update(result="skipped", reason="cancelled before request")
             return row
         self.session.cookies.clear()
+        verb = "POST" if method.startswith("POST") else "GET"
+        try:
+            # Build the request before counting it: an input that cannot be encoded
+            # as HTTP never reaches the network and must not look like a failure.
+            self.session.prepare_request(requests.Request(verb, url, **kwargs))
+            for key, value in (kwargs.get("headers") or {}).items():
+                str(key).encode("latin-1")
+                if isinstance(value, str):
+                    value.encode("latin-1")
+        except (requests.RequestException, UnicodeError, ValueError, TypeError) as exc:
+            reason = f"input cannot be sent as HTTP ({type(exc).__name__}); no request sent"
+            row.update(result="skipped", reason=reason)
+            return row
         self.last_start = time.monotonic()
         self.count += 1
         try:
-            verb = "POST" if method.startswith("POST") else "GET"
             with self.session.request(
                 verb, url, timeout=self.timeout, stream=True, allow_redirects=False, **kwargs
             ) as response:
@@ -179,7 +208,10 @@ class ProbeClient:
                 row["_signals"] = signals
                 row["signals"] = ";".join(signal.code for signal in signals)
             else:
+                signals = transport_signal(exc)
                 row.update(result="transport_error", reason=type(exc).__name__)
+                row["_signals"] = signals
+                row["signals"] = ";".join(signal.code for signal in signals)
         row["elapsed_ms"] = round((time.monotonic() - self.last_start) * 1000)
         return row
 

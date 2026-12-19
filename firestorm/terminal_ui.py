@@ -69,6 +69,11 @@ SIGNAL_STYLE = {
     "auth_challenge": "#d1a35f",
     "retry_after": "#d1a35f",
     "vendor_string": "#7b879a",
+    "cache_hit": "#6fd3c3",
+    "timeout": "#f26d5b",
+    "connection_reset": "#f26d5b",
+    "connection_failed": "#f26d5b",
+    "tls_error": "#f26d5b",
     "redirect": "#a69af8",
     "rate_limit": "#f26d5b",
     "server_error": "#f26d5b",
@@ -144,9 +149,9 @@ def _sparkline(values):
     values = _buckets(values)
     if not values:
         return ""
-    low, high = min(values), max(values)
-    span = (high - low) or 1
-    return "".join(BLOCKS[1 + int((value - low) / span * (len(BLOCKS) - 2))] for value in values)
+    # Scale from zero so that 2 ms against 3 ms does not look like a spike.
+    high = max(values) or 1
+    return "".join(BLOCKS[1 + int(max(value, 0) / high * (len(BLOCKS) - 2))] for value in values)
 
 
 def _signal_badges(signals):
@@ -268,6 +273,52 @@ def signals_panel(rows):
     )
 
 
+def groups_panel(rows, limit=8):
+    """Which rows received byte-identical responses. Sizes and counts only, no content."""
+    groups = {}
+    for row in rows:
+        label = row.get("response_group")
+        if label:
+            groups.setdefault(label, []).append(row)
+    if not groups:
+        return None
+    ordered = sorted(groups.items(), key=lambda item: (-len(item[1]), len(item[0]), item[0]))
+    peak = len(ordered[0][1])
+    shared = sum(len(members) > 1 for members in groups.values())
+    table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
+    table.add_column("GROUP", no_wrap=True, style="bold " + EMBER)
+    table.add_column("HTTP", no_wrap=True)
+    table.add_column("BYTES", justify="right", no_wrap=True, style="#aeb7c6")
+    table.add_column("ROWS", no_wrap=True)
+    table.add_column("CONTROLS", justify="right", no_wrap=True, style="#8aa0bd")
+    table.add_column("SEEN FOR", ratio=1, no_wrap=True, overflow="ellipsis")
+    for label, members in ordered[:limit]:
+        first = members[0]
+        controls = sum(row.get("phase") == "baseline" for row in members)
+        names = list(dict.fromkeys(str(row.get("name")) for row in members if row.get("phase") != "baseline"))
+        seen = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+        bar = Text(_hbar(len(members), peak, 16), style=EMBER)
+        bar.append(f" {len(members)}", style="#c6cedb")
+        table.add_row(
+            label,
+            _status_cell(first.get("status")),
+            str(first.get("body_bytes_sampled") or 0),
+            bar,
+            str(controls) if controls else "–",
+            Text(seen or "controls only", style="#aeb7c6" if seen else "#7b879a"),
+        )
+    body = [table]
+    if len(ordered) > limit:
+        body.append(Text(f"  … {len(ordered) - limit} smaller groups are in the CSV", style="#7b879a"))
+    return Panel(
+        Group(*body),
+        border_style=SURFACE,
+        title=f"RESPONSE GROUPS  /  {len(groups)} distinct, {shared} shared by more than one row",
+        title_align="left",
+        padding=(1, 2),
+    )
+
+
 def matrix_panel(probes):
     """Category x delivery grid: which observations each combination produced."""
     methods = list(dict.fromkeys(str(row.get("method") or "—") for row in probes))
@@ -281,7 +332,7 @@ def matrix_panel(probes):
     for method in methods:
         table.add_column(method, no_wrap=True)
     for category in categories:
-        line = [category]
+        line = [Text(category)]
         for method in methods:
             tally = cells.get((category, method))
             cell = Text()
@@ -307,6 +358,11 @@ def changes_panel(changes, limit=30):
         f"removed {len(changes['removed'])}   ·   unchanged {changes['unchanged']}",
         style="bold #e4e9f0",
     )
+    if changes.get("controls_unpaired"):
+        head.append(
+            f"\n{changes['controls_unpaired']} control rows have no counterpart and are not compared.",
+            style="#7b879a",
+        )
     table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
     table.add_column("PROBE", no_wrap=True, overflow="ellipsis", ratio=2)
     table.add_column("DELIVERY", no_wrap=True)
@@ -366,6 +422,7 @@ def evidence_table(rows, width):
     table.add_column("OBSERVATION", no_wrap=True)
     table.add_column("BASELINE", no_wrap=True)
     if not compact:
+        table.add_column("GRP", no_wrap=True, style="bold " + EMBER)
         table.add_column("SIGNALS", ratio=1)
     last_category = None
     for row in rows:
@@ -403,6 +460,7 @@ def evidence_table(rows, width):
             Text(comparison, style="#aeb7c6"),
         ]
         if not compact:
+            cells.append(str(row.get("response_group") or "–"))
             cells.append(_signal_badges(row.get("signals")))
         table.add_row(*cells)
     return table
@@ -475,6 +533,9 @@ def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"
         console.print(signals_panel(rows))
     if probes:
         console.print(matrix_panel(probes))
+    grouped = groups_panel(rows)
+    if grouped is not None:
+        console.print(grouped)
     shown = rows if table == "all" else [row for row in rows if is_notable(row)] if table == "notable" else []
     if shown:
         console.print(evidence_table(shown, width))
@@ -600,6 +661,28 @@ def _run_with_progress(console, config, corpus, total):
         return run_scan(config, corpus, on_row=lambda row, requests: progress.update(task, completed=requests))
 
 
+def print_getting_started(console):
+    """Shown when the command is run with no arguments. Sends nothing."""
+    steps = Table.grid(padding=(0, 2))
+    steps.add_column(no_wrap=True, style="bold " + EMBER)
+    steps.add_column()
+    for command, meaning in (
+        ("firestorm --demo", "Try it now against the built-in loopback fixture"),
+        ("firestorm --list-packs", "See the probe packs and how many requests each sends"),
+        ("firestorm --explain-signals", "What every signal in the report means"),
+        ("firestorm --url URL --dry-run", "Preview the exact requests for your lab; nothing is sent"),
+        ("firestorm --url URL", "Run the default pack against an authorized lab endpoint"),
+        ("firestorm --help", "Every option"),
+    ):
+        steps.add_row(command, Text(meaning, style="#aeb7c6"))
+    print_banner(console)
+    console.print(Panel(steps, border_style=SURFACE, title="GETTING STARTED", title_align="left", padding=(1, 2)))
+    console.print(
+        "[dim]Default scope is a literal loopback address. Use only labs you own or are authorized "
+        "to test.\nFrom a checkout, `python main.py` is the same command.[/]"
+    )
+
+
 def print_packs(console, packs, aliases):
     """Offline overview of the shipped packs. No request is sent."""
     table = Table(box=box.SIMPLE_HEAD, expand=True, header_style="bold #93a2b7")
@@ -610,7 +693,7 @@ def print_packs(console, packs, aliases):
     for name, pack in packs.items():
         corpus = {name: pack["probes"]}
         table.add_row(
-            name, str(len(pack["probes"])), str(planned_requests(corpus)), pack.get("description", "")
+            Text(name), str(len(pack["probes"])), str(planned_requests(corpus)), Text(pack.get("description", ""))
         )
     table.add_section()
     for name, (corpus, note) in aliases.items():

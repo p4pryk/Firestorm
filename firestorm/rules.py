@@ -66,6 +66,8 @@ LATENCY_FLOOR_MS = 300
 STABILITY_MARGIN = 0.05
 
 _TOKEN = re.compile(r"[A-Za-z0-9]{6,}")
+# Whole words only: "f5" must not match a colour such as #f5f5f5.
+_VENDOR = re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(hint) for hint in VENDOR_HINTS) + r")(?![a-z0-9])")
 
 
 @dataclass(frozen=True)
@@ -148,11 +150,16 @@ SIGNAL_LABELS = {
     "denial_phrase": "denial phrase",
     "auth_challenge": "auth challenge",
     "retry_after": "retry-after",
-    "reflected": "input reflected",
+    "reflected": "reflected",
     "vendor_string": "vendor string",
     "content_type_shift": "content-type shift",
-    "body_divergence": "body divergence",
+    "body_divergence": "divergence",
     "latency_outlier": "latency outlier",
+    "cache_hit": "served from cache",
+    "timeout": "timeout",
+    "connection_reset": "connection closed",
+    "connection_failed": "connection failed",
+    "tls_error": "tls error",
 }
 
 
@@ -163,7 +170,8 @@ def signal_reference(ruleset=None):
     meanings = {
         "denial_phrase": f"One of {len(rules.denial_phrases)} denial phrases is in the sampled body. "
         "Application text or a reflected probe can match too.",
-        "configured_status": "The status is one you passed to --block-status.",
+        "configured_status": "The status is one you passed to --block-status. 429, 3xx and 5xx "
+        "keep their own result even when configured.",
         "reflected": "The probe's longest marker token (6+ characters) is in the sampled body.",
         "auth_challenge": "HTTP 401/403/406, or a WWW-Authenticate header.",
         "retry_after": "A Retry-After header is present.",
@@ -175,6 +183,12 @@ def signal_reference(ruleset=None):
         f"(or below the control's own stability minus {STABILITY_MARGIN:.2f}).",
         "latency_outlier": f"At least {floor:g} ms and at least {factor:g}x the control's time.",
         "vendor_string": "A vendor name is in the body. Informational only; never a block signal.",
+        "cache_hit": "The response has an Age header above zero. A cached copy may not reflect "
+        "this request, so its comparison is weaker.",
+        "timeout": "No HTTP headers within the timeout. A drop, a slow server or the network.",
+        "connection_reset": "The connection was closed or reset before HTTP headers arrived.",
+        "connection_failed": "The connection could not be established.",
+        "tls_error": "The TLS handshake or certificate verification failed.",
     }
     return [(code, label, meanings[code]) for code, label in SIGNAL_LABELS.items()]
 
@@ -251,6 +265,9 @@ def classify(status_code, body, custom_block_status=None, *, headers=None, probe
     if status_code in {401, 403, 406} or headers.get("www-authenticate"):
         detail = "WWW-Authenticate header" if headers.get("www-authenticate") else f"HTTP {status_code}"
         signals.append(Signal("auth_challenge", SIGNAL_LABELS["auth_challenge"], detail))
+    age = str(headers.get("age", "")).strip()
+    if age.isdigit() and int(age) > 0:
+        signals.append(Signal("cache_hit", SIGNAL_LABELS["cache_hit"], f"Age {int(age)}"))
     if headers.get("retry-after"):
         signals.append(Signal("retry_after", SIGNAL_LABELS["retry_after"], "Retry-After header"))
 
@@ -258,9 +275,10 @@ def classify(status_code, body, custom_block_status=None, *, headers=None, probe
     if token and token.lower() in lowered:
         signals.append(Signal("reflected", SIGNAL_LABELS["reflected"], f"echoed {token!r}"))
 
-    vendor = next((hint for hint in VENDOR_HINTS if hint in lowered), None)
+    vendor = _VENDOR.search(lowered)
     if vendor:
-        signals.append(Signal("vendor_string", SIGNAL_LABELS["vendor_string"], f"{vendor!r} (not a block)"))
+        detail = f"{vendor.group(0)!r} (not a block)"
+        signals.append(Signal("vendor_string", SIGNAL_LABELS["vendor_string"], detail))
 
     return result, reason, tuple(signals)
 

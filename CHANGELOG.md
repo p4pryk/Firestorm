@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.8.0 — Unreleased
+
+- Add response groups: rows with the same status and identical complete body sample share
+  a `response_group` letter; the report lists the groups and the evidence table shows them.
+- Add signals `cache_hit` (an `Age` header above zero) and, on rows without HTTP headers,
+  `timeout`, `connection_reset`, `connection_failed` and `tls_error`.
+- Report unusable and duplicate rows from `--payloads-only` and `--extra-payloads` on
+  standard error instead of dropping them silently.
+- Add CSV column `response_group`; the Markdown report shows it for notable rows.
+- Add `--demo`: run a reviewed pack against a built-in loopback fixture, with no target
+  and no file output. The fixture now ships as `firestorm.fixture`; `tests.fixture` remains.
+- Running the command with no arguments prints a getting-started screen.
+- Shorten two signal labels in the report (`reflected`, `divergence`) and scale the
+  latency sparkline from zero, so near-equal timings no longer look like spikes.
+- Behaviour change: an input that cannot be encoded as HTTP (for example a header value
+  with a line break) is now `skipped` with no request sent and no budget used; it used to
+  be recorded as `transport_error`, which stopped the run with exit code 1.
+- Behaviour change: abbreviated options such as `--prof` are rejected.
+- Fixes from an independent review: category and input names containing Rich markup no
+  longer crash the report; oversized CSV fields are an input error instead of a
+  traceback; a `Content-Type` header probe is compared with a neutral control; a run
+  that ends exactly on its budget is `completed`; `--url`/`--host` and `--csv`/`--no-csv`
+  on the command line replace the profile's choice; Markdown reports escape HTML, links
+  and emphasis in names; tab-separated inputs may contain `|`; JSON `null` values are
+  ignored and counted instead of being sent as "None"; files with a byte-order mark load;
+  vendor hints need a whole word and no longer make a row notable on their own; controls
+  count as unstable only when their status differs; progress callbacks never receive
+  body samples; control rows without a counterpart are not reported as changes.
+
 ## 3.7.0 — Unreleased
 
 - Fix the latency sparkline on large runs: it wrapped over many lines; it is now

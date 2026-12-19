@@ -1,5 +1,5 @@
-$ python main.py --url http://127.0.0.1:38541/research --pack research --block-status 418 --interval 0.05 --csv examples/research-results.csv --save-terminal docs/images/research.svg
-╭─ FIRESTORM / 3.7.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+$ python main.py --url http://127.0.0.1:42355/research --pack research --block-status 418 --interval 0.05 --csv examples/research-results.csv --save-terminal docs/images/research.svg
+╭─ FIRESTORM / 3.8.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │                                         ______________  _____________________  ____  __  ___                                     │
 │                                        / ____/  _/ __ \/ ____/ ___/_  __/ __ \/ __ \/  |/  /                                     │
@@ -8,28 +8,28 @@ $ python main.py --url http://127.0.0.1:38541/research --pack research --block-s
 │                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
 │                                                                                                                                  │
 ╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
-Endpoint http://127.0.0.1:38541/research
+Endpoint http://127.0.0.1:42355/research
 Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
-  COMPLETED   ·   26 requests   ·   1.26s
+  COMPLETED   ·   26 requests   ·   1.27s
 
 ╭─ RUN SUMMARY ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │        PROBES               CONTROLS           BLOCK SIGNALS         DIVERGENCES           REFLECTED              ELAPSED        │
-│          18                     8                    0                    11                   16                  1.26s         │
+│          18                     8                    0                    11                   16                  1.27s         │
 │                                                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ OBSERVATION DISTRIBUTION ──────────────────────────────────────────────────╮ ╭─ LATENCY  /  PER-PROBE SPARKLINE ────────────────╮
 │                                                                             │ │                                                  │
 │  · no_block_signal ████████████████████████████████████████████  16    89%  │ │      MIN       MEDIAN       P95         MAX      │
-│  ? ambiguous       █████▋                                         2    11%  │ │      2ms         2ms        3ms         5ms      │
+│  ? ambiguous       █████▋                                         2    11%  │ │      2ms         2ms        3ms         3ms      │
 │                                                                             │ │                                                  │
-╰─────────────────────────────────────────────────────────────────────────────╯ │                ▃▁▁▁▁▁▁▁█▃▁▁▃▁▁▁▁▁                │
+╰─────────────────────────────────────────────────────────────────────────────╯ │                █▅▅███▅▅▅▅▅▅▅█▅▅█▅                │
                                                                                 │                                                  │
                                                                                 ╰──────────────────────────────────────────────────╯
                                                                                 ╭─ SIGNALS OBSERVED  (unconfirmed) ────────────────╮
                                                                                 │                                                  │
-                                                                                │  ● input reflected                           24  │
-                                                                                │  ● body divergence                           11  │
+                                                                                │  ● reflected                                 24  │
+                                                                                │  ● divergence                                11  │
                                                                                 │                                                  │
                                                                                 ╰──────────────────────────────────────────────────╯
 ╭─ COVERAGE MATRIX  /  CATEGORY × DELIVERY ────────────────────────────────────────────────────────────────────────────────────────╮
@@ -40,46 +40,51 @@ Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share th
 │    parameter_pollution                     –                     –                    ·4                    ·4                   │
 │                                                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ RESPONSE GROUPS  /  15 distinct, 10 shared by more than one row ────────────────────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│    GROUP    HTTP     BYTES    ROWS                  CONTROLS    SEEN FOR                                                         │
+│    G        ● 200       83    ████████████████ 3           –    xml_cdata_marker, xml_numeric_marker, xml_comment_split_mark…    │
+│    D        ● 200      145    ██████████▊ 2                –    json_escaped_member_name, json_escaped_marker                    │
+│    E        ◆ 422       50    ██████████▊ 2                –    json_nul_before_colon, json_trailing_comma                       │
+│    I        ● 200      175    ██████████▊ 2                2    controls only                                                    │
+│    J        ● 200      173    ██████████▊ 2                –    hpp_marker_last                                                  │
+│    K        ● 200      173    ██████████▊ 2                –    hpp_marker_first                                                 │
+│    L        ● 200      177    ██████████▊ 2                2    controls only                                                    │
+│    M        ● 200      172    ██████████▊ 2                –    hpp_scalar_array                                                 │
+│    … 7 smaller groups are in the CSV                                                                                             │
+│                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                                                     
-   #   PHASE / PROBE                 DELIVERY    HTTP    OBSERVATION         BASELINE                SIGNALS                        
+   #   PHASE / PROBE                 DELIVERY    HTTP    OBSERVATION         BASELINE                GRP   SIGNALS                  
  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
-   1   neutral control               POST+JSON   ● 200   · no_block_signal   neutral control         input reflected                
-   2   json_duplicate_marker_last    POST+JSON   ● 200   · no_block_signal   different sample  87%   input reflected body           
-                                                                                                     divergence                     
-   3   json_duplicate_marker_first   POST+JSON   ● 200   · no_block_signal   different sample  87%   input reflected body           
-                                                                                                     divergence                     
-   4   json_escaped_member_name      POST+JSON   ● 200   · no_block_signal   different sample  89%   input reflected body           
-                                                                                                     divergence                     
-   5   json_escaped_marker           POST+JSON   ● 200   · no_block_signal   different sample  89%   input reflected body           
-                                                                                                     divergence                     
-   6   json_nul_before_colon         POST+JSON   ◆ 422   ? ambiguous         different status  33%   body divergence                
-   7   json_trailing_comma           POST+JSON   ◆ 422   ? ambiguous         different status  33%   body divergence                
-   8   neutral control               POST+XML    ● 200   · no_block_signal   neutral control         input reflected                
+   1   neutral control               POST+JSON   ● 200   · no_block_signal   neutral control         A     reflected                
+   2   json_duplicate_marker_last    POST+JSON   ● 200   · no_block_signal   different sample  87%   B     reflected divergence     
+   3   json_duplicate_marker_first   POST+JSON   ● 200   · no_block_signal   different sample  87%   C     reflected divergence     
+   4   json_escaped_member_name      POST+JSON   ● 200   · no_block_signal   different sample  89%   D     reflected divergence     
+   5   json_escaped_marker           POST+JSON   ● 200   · no_block_signal   different sample  89%   D     reflected divergence     
+   6   json_nul_before_colon         POST+JSON   ◆ 422   ? ambiguous         different status  33%   E     divergence               
+   7   json_trailing_comma           POST+JSON   ◆ 422   ? ambiguous         different status  33%   E     divergence               
+   8   neutral control               POST+XML    ● 200   · no_block_signal   neutral control         F     reflected                
                                                                                                                                     
-   9   xml_cdata_marker              POST+XML    ● 200   · no_block_signal   different sample  93%   input reflected                
-  10   xml_numeric_marker            POST+XML    ● 200   · no_block_signal   different sample  93%   input reflected                
-  11   xml_comment_split_marker      POST+XML    ● 200   · no_block_signal   different sample  93%   input reflected                
-  12   xml_namespace_marker          POST+XML    ● 200   · no_block_signal   different sample  86%   input reflected body           
-                                                                                                     divergence                     
-  13   neutral control               GET+Query   ● 200   · no_block_signal   neutral control         input reflected                
+   9   xml_cdata_marker              POST+XML    ● 200   · no_block_signal   different sample  93%   G     reflected                
+  10   xml_numeric_marker            POST+XML    ● 200   · no_block_signal   different sample  93%   G     reflected                
+  11   xml_comment_split_marker      POST+XML    ● 200   · no_block_signal   different sample  93%   G     reflected                
+  12   xml_namespace_marker          POST+XML    ● 200   · no_block_signal   different sample  86%   H     reflected divergence     
+  13   neutral control               GET+Query   ● 200   · no_block_signal   neutral control         I     reflected                
                                                                                                                                     
-  14   hpp_marker_last               GET+Query   ● 200   · no_block_signal   different sample  94%   input reflected                
-  15   neutral control               POST+Form   ● 200   · no_block_signal   neutral control         input reflected                
-  16   hpp_marker_last               POST+Form   ● 200   · no_block_signal   different sample  94%   input reflected                
-  17   hpp_marker_first              GET+Query   ● 200   · no_block_signal   different sample  94%   input reflected                
-  18   hpp_marker_first              POST+Form   ● 200   · no_block_signal   different sample  94%   input reflected                
-  19   neutral control               GET+Query   ● 200   · no_block_signal   neutral control         input reflected                
-  20   hpp_scalar_array              GET+Query   ● 200   · no_block_signal   different sample  88%   input reflected body           
-                                                                                                     divergence                     
-  21   neutral control               POST+Form   ● 200   · no_block_signal   neutral control         input reflected                
-  22   hpp_scalar_array              POST+Form   ● 200   · no_block_signal   different sample  88%   input reflected body           
-                                                                                                     divergence                     
-  23   neutral control               GET+Query   ● 200   · no_block_signal   neutral control         input reflected                
-  24   hpp_three_values              GET+Query   ● 200   · no_block_signal   different sample  54%   input reflected body           
-                                                                                                     divergence                     
-  25   neutral control               POST+Form   ● 200   · no_block_signal   neutral control         input reflected                
-  26   hpp_three_values              POST+Form   ● 200   · no_block_signal   different sample  54%   input reflected body           
-                                                                                                     divergence                     
+  14   hpp_marker_last               GET+Query   ● 200   · no_block_signal   different sample  94%   J     reflected                
+  15   neutral control               POST+Form   ● 200   · no_block_signal   neutral control         I     reflected                
+  16   hpp_marker_last               POST+Form   ● 200   · no_block_signal   different sample  94%   J     reflected                
+  17   hpp_marker_first              GET+Query   ● 200   · no_block_signal   different sample  94%   K     reflected                
+  18   hpp_marker_first              POST+Form   ● 200   · no_block_signal   different sample  94%   K     reflected                
+  19   neutral control               GET+Query   ● 200   · no_block_signal   neutral control         L     reflected                
+  20   hpp_scalar_array              GET+Query   ● 200   · no_block_signal   different sample  88%   M     reflected divergence     
+  21   neutral control               POST+Form   ● 200   · no_block_signal   neutral control         L     reflected                
+  22   hpp_scalar_array              POST+Form   ● 200   · no_block_signal   different sample  88%   M     reflected divergence     
+  23   neutral control               GET+Query   ● 200   · no_block_signal   neutral control         N     reflected                
+  24   hpp_three_values              GET+Query   ● 200   · no_block_signal   different sample  54%   O     reflected divergence     
+  25   neutral control               POST+Form   ● 200   · no_block_signal   neutral control         N     reflected                
+  26   hpp_three_values              POST+Form   ● 200   · no_block_signal   different sample  54%   O     reflected divergence     
                                                                                                                                     
   HTTP ● 2xx  ↪ 3xx  ◆ 4xx  ⨯ 429  ✖ 5xx   RESULT ⚑ block signal  · no block signal  ? ambiguous  ⚡ transport error  ⊘ skipped
 ╭─ EVIDENCE BOUNDARY ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮

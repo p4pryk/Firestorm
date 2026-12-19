@@ -37,7 +37,14 @@ def _keyed(rows):
 
 
 def load_previous(path):
-    with open(path, encoding="utf-8", newline="") as handle:
+    try:
+        return _read_previous(path)
+    except csv.Error as exc:
+        raise ValueError(f"cannot read comparison file: {exc}") from exc
+
+
+def _read_previous(path):
+    with open(path, encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not {"name", "method", "result"} <= set(reader.fieldnames):
             raise ValueError("comparison file is not a Firestorm results CSV")
@@ -65,11 +72,16 @@ def diff_runs(previous, current):
                 deltas[name] = (normalize(before[name]), normalize(row.get(name)))
         if deltas:
             changed.append({"row": row, "deltas": deltas})
+    # Controls are matched by position only, so a different --control-samples or
+    # filter shifts them. Unpaired controls are counted, never reported as changes.
+    added = [row for key, row in new.items() if key not in old]
+    removed = [row for key, row in old.items() if key not in new]
     return {
         "changed": changed,
-        "added": [row for key, row in new.items() if key not in old],
-        "removed": [row for key, row in old.items() if key not in new],
+        "added": [row for row in added if _text(row.get("phase")) != "baseline"],
+        "removed": [row for row in removed if _text(row.get("phase")) != "baseline"],
         "unchanged": sum(key in old for key in new) - len(changed),
+        "controls_unpaired": sum(_text(row.get("phase")) == "baseline" for row in added + removed),
     }
 
 
@@ -77,9 +89,11 @@ def is_notable(row):
     """A row worth reading first: anything other than a quiet match with its control."""
     if row.get("phase") == "baseline":
         return row.get("result") != "no_block_signal"
+    # A vendor name alone is informational and must not make every row notable.
+    signals = set((row.get("signals") or "").split(";")) - {"", "vendor_string"}
     return bool(
         row.get("result") != "no_block_signal"
-        or row.get("signals")
+        or signals
         or row.get("comparison") not in {"same_sample", "not_collected"}
     )
 
@@ -88,9 +102,14 @@ def has_changes(changes):
     return bool(changes and (changes["changed"] or changes["added"] or changes["removed"]))
 
 
+_MARKDOWN = {"&": "&amp;", "<": "&lt;", ">": "&gt;", "|": "\\|", "`": "'", "\n": " ", "\r": " "}
+_MARKDOWN.update({char: "\\" + char for char in "\\[]*"})
+
+
 def _cell(value):
+    """Text for a table cell: no HTML, links, emphasis or cell breaks from input names."""
     text = "—" if value in (None, "") else str(value)
-    return text.replace("\\", "\\\\").replace("|", "\\|").replace("`", "'").replace("\n", " ").replace("\r", " ")
+    return "".join(_MARKDOWN.get(char, char) for char in text)
 
 
 def _table(headers, lines):
@@ -112,7 +131,7 @@ def markdown_report(config, outcome, changes=None, limit=200):
         "> **Unconfirmed.** HTTP status, denial text, reflection, header and baseline differences are",
         "> observations. No WAF block or exploit is confirmed, and there is no effectiveness score.",
         "",
-        f"- Endpoint: `{_cell(config.url)}`",
+        f"- Endpoint: `{str(config.url).replace('`', '')}`",
         f"- Stop reason: {outcome['stop_reason'].replace('_', ' ')}",
         f"- Requests: {outcome['requests']} sent of {outcome['planned']} planned, "
         f"{outcome['elapsed_seconds']:.2f}s",
@@ -158,12 +177,13 @@ def markdown_report(config, outcome, changes=None, limit=200):
                 row.get("status"),
                 row.get("result"),
                 row.get("comparison"),
+                row.get("response_group"),
                 "—" if row.get("similarity") is None else f"{row['similarity'] * 100:.0f}%",
                 (row.get("signals") or "").replace(";", ", "),
             )
             for row in notable[:limit]
         ]
-        headers = ("#", "Probe", "Delivery", "HTTP", "Result", "Comparison", "Similarity", "Signals")
+        headers = ("#", "Probe", "Delivery", "HTTP", "Result", "Comparison", "Group", "Similarity", "Signals")
         out += _table(headers, lines)
         if len(notable) > limit:
             out += ["", f"{len(notable) - limit} more notable rows are in the CSV."]
