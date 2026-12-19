@@ -253,9 +253,11 @@ def parse_args(argv):
         return args
     if args.trend:
         others = ("url", "host", "allow_remote", "demo", "dry_run", "from_csv", "compare", "expect", "html")
-        others += ("markdown", "junit", "save_terminal", "payloads_only", "extra_payloads")
+        others += ("markdown", "junit", "payloads_only", "extra_payloads")
         if any(getattr(args, name) for name in others):
-            parser.error("--trend only reads saved CSVs; it accepts --json, --fail-on-change and --plain")
+            parser.error(
+                "--trend only reads saved CSVs; it accepts --json, --save-terminal, --fail-on-change and --plain"
+            )
         if not 2 <= len(args.trend) <= MAX_RUNS:
             parser.error(f"--trend needs between 2 and {MAX_RUNS} results CSVs")
         return args
@@ -382,10 +384,20 @@ def run(args):
         except (OSError, ValueError) as exc:
             print(f"Input/output error: {exc}", file=sys.stderr)
             return 2
-        console = Console(color_system=None if args.plain else "auto", highlight=False)
+        console = Console(
+            record=bool(args.save_terminal), color_system=None if args.plain else "auto", highlight=False
+        )
         print_trend(console, trend)
         if args.json:
             console.print("[dim]JSON saved:[/]", Text(str(args.json)))
+        try:
+            if args.save_terminal and args.save_terminal.lower().endswith((".html", ".htm")):
+                console.save_html(args.save_terminal, inline_styles=True)
+            elif args.save_terminal:
+                console.save_svg(args.save_terminal, title="Firestorm · trend across saved runs")
+        except OSError as exc:
+            print(f"Input/output error: {exc}", file=sys.stderr)
+            return 2
         return 3 if args.fail_on_change and trend["flips"] else 0
     if args.from_csv:
         try:

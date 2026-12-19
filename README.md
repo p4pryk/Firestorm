@@ -56,6 +56,24 @@ reports the difference and does not guess its cause.
 [Terminal SVG](docs/images/compare.svg) · [Transcript](examples/compare-demo.txt) ·
 [Markdown report](examples/compare-report.md)
 
+### Expectations: check what you wrote down
+
+![Actual Firestorm console in quiet mode: a one-sentence summary and an expectations panel listing three deliveries whose result was ambiguous instead of the expected block signal](docs/images/expect.png)
+
+The demo pack without `--block-status 418`, checked with `--expect` in `--quiet` mode.
+Three deliveries did not match what the file expects, so the command also exits 4 on a
+run without errors. [Terminal SVG](docs/images/expect.svg) ·
+[Transcript](examples/expect-demo.txt) ·
+[Expectations file](examples/expectations.example.json)
+
+### Trend: several saved runs side by side
+
+![Actual Firestorm console: three saved runs lined up, with the three deliveries whose result changed between them](docs/images/trend.png)
+
+Three real demo runs, the second one without the configured status. `--trend` reads the
+saved CSVs, sends nothing, and underlines each state that differs from the run before.
+[Terminal SVG](docs/images/trend.svg) · [Transcript](examples/trend-demo.txt)
+
 ### HTML report: one file to share
 
 ![Firestorm HTML report in a browser: summary cards, observation distribution, signal meanings, coverage matrix and response groups](docs/images/html-report.png)
@@ -112,7 +130,7 @@ python main.py --url http://127.0.0.1:8765/ --pack demo \
 
 The demo intentionally returns **exit 1** because it includes 503 and 429.
 See the actual [transcript](examples/demo.txt) and [CSV](examples/demo-results.csv).
-Generate the four documented local runs and their original terminal SVG recordings:
+Generate the documented local runs and their original terminal SVG recordings:
 
 ```sh
 python -m examples.record_demo
@@ -622,11 +640,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**144 test cases pass locally on Python 3.13.** The suite includes
+**173 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **80 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **109 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -650,14 +668,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 80 feature cases cover repeated controls and their budget, the stability-adjusted
+The 109 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
 bundled pack data, the `main.py` launcher) the signal reference, response groups, cache and transport-failure signals, import notes,
-the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
+the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, expectations and their exit code, repeated deliveries, the time limit, JUnit XML, the trend view, shell completion, the one-sentence summary and quiet mode, the live dashboard state, regressions from a second review, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
 restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
