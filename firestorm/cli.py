@@ -58,7 +58,7 @@ DEMO_PATHS = {
 }
 
 # A shared file must not widen the scope or pull in further files on its own.
-PROFILE_FORBIDDEN = {"profile", "allow_remote", "help", "version", "trend"}
+PROFILE_FORBIDDEN = {"profile", "allow_remote", "help", "version", "trend", "completion"}
 
 
 def profile_arguments(parser, argv):
@@ -106,6 +106,47 @@ def profile_arguments(parser, argv):
             if dest not in overridden:
                 extra.append(f"{option}={item}")
     return extra
+
+
+def completion_script(parser, shell):
+    """A completion script for the long options, built from the parser itself."""
+    actions = [action for action in parser._actions if action.option_strings and action.dest != "help"]
+    options = [action.option_strings[0] for action in actions] + ["--help"]
+    if shell == "fish":
+        lines = []
+        for action in actions:
+            text = (action.help or "").replace("'", "").replace("%", "")
+            line = f"complete -c firestorm -l {action.option_strings[0][2:]} -d '{text[:70]}'"
+            if action.choices:
+                line += " -x -a '" + " ".join(str(choice) for choice in action.choices) + "'"
+            elif action.nargs != 0:
+                line += " -r"
+            lines.append(line)
+        return "\n".join(lines) + "\n"
+    choices = "\n".join(
+        f"    {action.option_strings[0]}) COMPREPLY=($(compgen -W \"{' '.join(str(c) for c in action.choices)}\""
+        ' -- "$cur")); return ;;'
+        for action in actions
+        if action.choices
+    )
+    script = f"""_firestorm() {{
+  local cur prev
+  cur="${{COMP_WORDS[COMP_CWORD]}}"
+  prev="${{COMP_WORDS[COMP_CWORD-1]}}"
+  case "$prev" in
+{choices}
+  esac
+  if [[ "$cur" == -* ]]; then
+    COMPREPLY=($(compgen -W "{' '.join(options)}" -- "$cur"))
+  else
+    COMPREPLY=($(compgen -f -- "$cur"))
+  fi
+}}
+complete -o filenames -F _firestorm firestorm
+"""
+    if shell == "zsh":
+        return "autoload -U +X bashcompinit && bashcompinit\n" + script
+    return script
 
 
 def parse_args(argv):
@@ -183,6 +224,9 @@ def parse_args(argv):
         metavar="CSV",
         help="Line up 2-20 saved results CSVs, oldest first, and list deliveries that changed; sends nothing",
     )
+    parser.add_argument(
+        "--completion", choices=("bash", "zsh", "fish"), help="Print a shell completion script and exit"
+    )
     parser.add_argument("--list-packs", action="store_true", help="Show the shipped packs and exit")
     parser.add_argument("--describe", action="store_true", help="Show every input of --pack and exit")
     parser.add_argument(
@@ -191,6 +235,9 @@ def parse_args(argv):
     parser.add_argument("--save-terminal", help="Save the terminal rendering as SVG, or HTML for .html")
     parser.add_argument("--profile", help="JSON file of option defaults; command-line options win")
     parser.add_argument("--plain", action="store_true", help="Disable terminal colors")
+    parser.add_argument(
+        "--quiet", action="store_true", help="Print the one-line summary and any checks, not the full report"
+    )
     parser.add_argument("--csv", default="firestorm-results.csv")
     parser.add_argument("--no-csv", action="store_true")
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -199,6 +246,9 @@ def parse_args(argv):
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     args = parser.parse_args(argv)
+    if args.completion:
+        print(completion_script(parser, args.completion), end="")
+        raise SystemExit(0)
     if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
         return args
     if args.trend:
@@ -355,6 +405,7 @@ def run(args):
                 ruleset=load_ruleset(args.rules) if args.rules else None,
                 expectations=load_expectations(args.expect) if args.expect else None,
                 junit_path=args.junit,
+                quiet=args.quiet,
             )
         except (OSError, ValueError) as exc:
             print(f"Input/output error: {exc}", file=sys.stderr)
@@ -430,6 +481,7 @@ def run(args):
             html_path=args.html,
             expectations=expectations,
             junit_path=args.junit,
+            quiet=args.quiet,
         )
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)

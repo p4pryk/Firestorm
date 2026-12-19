@@ -11,6 +11,11 @@
   result changed, with their state in each run. Offline; `--json` and `--fail-on-change`.
 - Add `--max-time SECONDS`: a wall-clock limit for the whole run (stop reason
   `time_limit_reached`).
+- Every report starts with one plain sentence about the run (also `headline` in the JSON).
+  `--quiet` prints only that sentence and any comparison or expectation checks.
+- The evidence table shows repeat agreement and marks rows with an unmet expectation.
+- Add `--completion bash|zsh|fish`: print a shell completion script built from the options.
+- README gains a recipes table; `examples/ci-pipeline.example.yml` shows a pipeline gate.
 - Add `--junit PATH`: JUnit XML with one case per expectation rule, one per changed
   delivery and one for the run itself, for pipelines that display test reports.
 - HTML report: filter buttons (notable, all, per result, unmet expectations) that work

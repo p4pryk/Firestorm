@@ -10,7 +10,7 @@ from html import escape
 
 from .engine import RESULTS, VERSION
 from .expectations import describe, selector
-from .history import is_notable
+from .history import headline, is_notable
 from .rules import SIGNAL_LABELS, signal_label, signal_reference
 
 ROW_LIMIT = 2000
@@ -59,6 +59,7 @@ color:var(--soft)}
 .meta b{color:var(--text);font-weight:600}
 .mono,td.n,code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 code{font-size:13px;overflow-wrap:anywhere}
+.headline{margin:20px 0 0;font-size:18px;color:var(--text)}
 .boundary{margin:22px 0;padding:14px 18px;border:1px solid var(--ember);border-radius:10px;
 background:var(--panel);color:var(--soft)}
 .boundary strong{color:var(--amber);letter-spacing:.08em}
@@ -420,6 +421,7 @@ def html_report(config, outcome, changes=None, ruleset=None):
         "<header><h1>FIRESTORM</h1>",
         f'<p class="sub">HTTP response observatory · authorized labs · {_e(VERSION)}</p>',
         f'<ul class="meta"><li>Endpoint <code>{_e(config.url)}</code></li>{run}</ul></header>',
+        f'<p class="headline">{_e(headline(rows))}</p>',
         '<div class="boundary"><strong>UNCONFIRMED.</strong> HTTP status, denial text, reflection, header '
         "and baseline differences are observations. Confirmed WAF blocks: not measured. Confirmed "
         "exploits: not measured. There is no effectiveness score, because HTTP observations cannot "

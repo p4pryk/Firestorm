@@ -20,6 +20,7 @@ from firestorm.engine import transport_signal
 from firestorm.expectations import evaluate, has_unmet, load_expectations
 from firestorm.history import (
     diff_runs,
+    headline,
     is_notable,
     json_report,
     load_previous,
@@ -872,6 +873,84 @@ class TrendTests(FixtureCase):
             self.assertEqual(self.cli("--trend", *paths, "--html", "x.html")[0], 2)
             self.assertEqual(self.cli("--trend", paths[0], "README.md", "--plain")[0], 2)
             self.assertEqual(self.cli("--trend", *[paths[0]] * 21)[0], 2)
+
+
+class HeadlineAndQuietTests(FixtureCase):
+    def test_headline_counts_and_wording(self):
+        row = {"phase": "probe", "result": "no_block_signal", "comparison": "same_sample"}
+        self.assertEqual(headline([]), "No probe was sent, so there is nothing to compare.")
+        self.assertEqual(headline([{**row, "result": "skipped"}]), "No probe was sent, so there is nothing to compare.")
+        self.assertEqual(
+            headline([row]),
+            "0 of 1 compared probe row got a different response than its neutral control. "
+            "These are observations; nothing is confirmed.",
+        )
+        rows = [row, {**row, "comparison": "different_sample", "result": "block_signal"},
+                {**row, "comparison": "unavailable", "result": "server_error"},
+                {"phase": "baseline", "result": "block_signal", "comparison": "control"}]
+        self.assertEqual(
+            headline(rows),
+            "1 of 2 compared probe rows got a different response than their neutral control; "
+            "1 carries a block signal; 1 ended in an error or rate limit. "
+            "These are observations; nothing is confirmed.",
+        )
+        self.assertIn("could not be compared", headline([{**row, "comparison": "baseline_inconclusive"}]))
+
+    def test_quiet_prints_the_headline_and_still_writes_exports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = Path(directory) / "r.csv"
+            code, out, _ = self.cli("--url", self.url + "echo", "--pack", "reflection", "--interval", "0",
+                                    "--plain", "--quiet", "--csv", str(saved))
+            rows = saved.read_text(encoding="utf-8").count("\n") - 1
+            full = self.cli("--from-csv", str(saved), "--plain")[1]
+        self.assertEqual((code, rows), (0, 13))
+        self.assertIn("nothing is confirmed", out)
+        self.assertIn("--quiet", out)
+        self.assertNotIn("RUN SUMMARY", out)
+        self.assertNotIn("EVIDENCE BOUNDARY", out)
+        self.assertIn("RUN SUMMARY", full)
+        self.assertIn("nothing is confirmed", full)
+
+    def test_rows_show_repeat_agreement_and_unmet_expectations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            expect = Path(directory) / "e.json"
+            expect.write_text(json.dumps([{"probe": "*", "status": 200}]), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                os.environ["COLUMNS"] = "140"
+                try:
+                    main.main(["--url", self.url + "flaky", "--pack", "reflection", "--interval", "0", "--plain",
+                               "--no-csv", "--repeat", "2", "--expect", str(expect), "--delivery", "GET+Cookie"])
+                finally:
+                    del os.environ["COLUMNS"]
+        self.assertIn("1/2 agree", out.getvalue())
+        self.assertIn("inconsistent", out.getvalue())
+
+
+class CompletionTests(unittest.TestCase):
+    def script(self, shell):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as raised:
+            main.main(["--completion", shell])
+        self.assertEqual(raised.exception.code, 0)
+        return out.getvalue()
+
+    def test_scripts_list_every_long_option(self):
+        bash, zsh, fish = (self.script(shell) for shell in ("bash", "zsh", "fish"))
+        for option in ("--url", "--expect", "--from-csv", "--trend", "--html", "--allow-remote"):
+            self.assertIn(option, bash)
+            self.assertIn(f"-l {option[2:]} ", fish)
+        self.assertIn("complete -o filenames -F _firestorm firestorm", bash)
+        self.assertIn("auto all notable none", bash)
+        self.assertTrue(zsh.startswith("autoload -U +X bashcompinit"))
+        self.assertIn("-x -a 'bash zsh fish'", fish)
+
+    @unittest.skipUnless(os.path.exists("/bin/bash"), "bash not available")
+    def test_bash_script_is_valid_and_completes(self):
+        command = self.script("bash") + '\nCOMP_WORDS=(firestorm --ta); COMP_CWORD=1; _firestorm; echo "${COMPREPLY[*]}"\n'
+        command += 'COMP_WORDS=(firestorm --table n); COMP_CWORD=2; _firestorm; echo "${COMPREPLY[*]}"\n'
+        run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True, check=False, timeout=20)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(run.stdout.split("\n")[:2], ["--table", "notable none"])
 
 
 class TimeLimitTests(FixtureCase):

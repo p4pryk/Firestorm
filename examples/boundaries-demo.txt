@@ -1,4 +1,4 @@
-$ python main.py --url http://127.0.0.1:43965/boundary --pack boundaries --block-status 418 --interval 0.05 --csv examples/boundaries-results.csv --save-terminal docs/images/boundaries.svg
+$ python main.py --url http://127.0.0.1:43723/boundary --pack boundaries --block-status 418 --interval 0.05 --csv examples/boundaries-results.csv --save-terminal docs/images/boundaries.svg
 ╭─ FIRESTORM / 3.10.0 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │                                         ______________  _____________________  ____  __  ___                                     │
@@ -8,9 +8,11 @@ $ python main.py --url http://127.0.0.1:43965/boundary --pack boundaries --block
 │                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
 │                                                                                                                                  │
 ╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
-Endpoint http://127.0.0.1:43965/boundary
+Endpoint http://127.0.0.1:43723/boundary
 Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
   COMPLETED   ·   12 requests   ·   0.56s
+
+  8 of 8 compared probe rows got a different response than their neutral control. These are observations; nothing is confirmed.
 
 ╭─ RUN SUMMARY ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
@@ -21,9 +23,9 @@ Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share th
 ╭─ OBSERVATION DISTRIBUTION ──────────────────────────────────────────────────╮ ╭─ LATENCY  /  PER-PROBE SPARKLINE ────────────────╮
 │                                                                             │ │                                                  │
 │  ? ambiguous   ████████████████████████████████████████████       8   100%  │ │      MIN       MEDIAN       P95         MAX      │
-│                                                                             │ │      1ms         2ms        2ms         2ms      │
+│                                                                             │ │      2ms         2ms        2ms         2ms      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                                  │
-                                                                                │                     ██▄▄▄██▄                     │
+                                                                                │                     ████████                     │
                                                                                 │                                                  │
                                                                                 ╰──────────────────────────────────────────────────╯
                                                                                 ╭─ SIGNALS OBSERVED  (unconfirmed) ────────────────╮

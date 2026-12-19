@@ -24,7 +24,7 @@ from rich.text import Text
 
 from .engine import VERSION, deliveries
 from .expectations import describe, evaluate, selector
-from .history import diff_runs, is_notable, json_report, markdown_report
+from .history import diff_runs, headline, is_notable, json_report, markdown_report
 from .html_report import html_report
 from .junit import junit_report
 from .rules import signal_label, signal_reference
@@ -478,7 +478,12 @@ def evidence_table(rows, width):
         ]
         if not compact:
             cells.append(str(row.get("response_group") or "–"))
-            cells.append(_signal_badges(row.get("signals")))
+            badges = _signal_badges(row.get("signals"))
+            if row.get("attempts"):
+                badges.append(f"  {row.get('attempts_agree')}/{row['attempts']} agree", style="#7b879a")
+            if row.get("expectation") == "unmet":
+                badges.append("  ✗ expectation unmet", style="bold " + EMBER)
+            cells.append(badges)
         table.add_row(*cells)
     return table
 
@@ -575,7 +580,19 @@ def expectations_panel(checks, limit=30):
     )
 
 
-def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all", checks=None):
+def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all", checks=None, quiet=False):
+    console.print(Text("  " + headline(rows), style="bold #e4e9f0"))
+    console.print()
+    if quiet:
+        if changes is not None:
+            console.print(changes_panel(changes))
+        if checks is not None:
+            console.print(expectations_panel(checks))
+        console.print("[dim]  --quiet: panels and evidence rows are not printed; the exports have every row.[/]")
+        if csv_path:
+            Path(csv_path).write_text(csv_text(rows), encoding="utf-8", newline="")
+            console.print("[dim]CSV saved:[/]", Text(str(csv_path)))
+        return
     automatic = table == "auto"
     if automatic:
         table = "all" if len(rows) <= AUTO_TABLE_ROWS else "notable"
@@ -909,6 +926,7 @@ def run_terminal(
     html_path=None,
     expectations=None,
     junit_path=None,
+    quiet=False,
 ):
     # Record only when an SVG was asked for; dashboard frames are never recorded.
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
@@ -955,6 +973,7 @@ def run_terminal(
         html_path,
         expectations,
         junit_path,
+        quiet,
     )
 
 
@@ -972,6 +991,7 @@ def render_saved(
     ruleset=None,
     expectations=None,
     junit_path=None,
+    quiet=False,
 ):
     """Render a saved results CSV again. Nothing is sent."""
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
@@ -1001,6 +1021,7 @@ def render_saved(
         html_path,
         expectations,
         junit_path,
+        quiet,
     )
 
 
@@ -1017,6 +1038,7 @@ def _finish(
     html_path,
     expectations=None,
     junit_path=None,
+    quiet=False,
 ):
     changes = diff_runs(previous, outcome["rows"]) if previous is not None else None
     outcome["changes"] = changes
@@ -1030,6 +1052,7 @@ def _finish(
         changes=changes,
         table=table,
         checks=checks,
+        quiet=quiet,
     )
     if html_path:
         Path(html_path).write_text(html_report(config, outcome, changes, config.rules), encoding="utf-8")

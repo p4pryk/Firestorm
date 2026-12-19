@@ -15,8 +15,9 @@ hosted service, API key or AI integration is required; `--plain` and SVG recordi
 available for logs and screenshots.
 
 [Quick start](#install-and-try-it) · [Console preview](#console-preview) ·
-[Probe packs](#focused-probe-packs) · [Results](#read-the-observations) ·
-[Tests](#regression-tests)
+[Recipes](#recipes) · [Probe packs](#focused-probe-packs) ·
+[Results](#read-the-observations) · [Expectations](#check-expectations) ·
+[Compare runs](#compare-two-runs) · [Tests](#regression-tests)
 
 ## Console preview
 
@@ -121,6 +122,33 @@ Rich renders the wordmark, live progress, summary and result tables directly in
 the terminal. `--plain` disables colors; `--save-terminal output.svg` saves the
 actual rendering, and a path ending in `.html` saves a self-contained HTML page instead. Narrow terminals use a compact wordmark. The documented
 screenshots use 132 columns; ordinary 80-column output was also checked.
+
+## Recipes
+
+Each command below is complete. Replace the URL with your own authorized lab endpoint.
+
+| Goal | Command |
+|---|---|
+| See it work, no target needed | `firestorm --demo` |
+| Preview the exact requests first | `firestorm --url http://127.0.0.1:8080/ --dry-run` |
+| Run and share one HTML file | `firestorm --url http://127.0.0.1:8080/ --html report.html` |
+| Keep a baseline, then see what a rule change did | `firestorm --url … --csv before.csv`, change the rule, then `firestorm --url … --csv after.csv --compare before.csv` |
+| Compare two saved runs later, offline | `firestorm --from-csv after.csv --compare before.csv --html report.html` |
+| Write down what you expect and check it | `firestorm --url … --expect expectations.json` (exit 4 when unmet) |
+| Find flaky behaviour | `firestorm --url … --repeat 3 --control-samples 3` |
+| See which deliveries changed over several runs | `firestorm --trend mon.csv tue.csv wed.csv` |
+| Gate a pipeline | `firestorm --url … --quiet --expect e.json --compare base.csv --fail-on-change --junit junit.xml --max-time 120` |
+
+A complete pipeline job is in
+[examples/ci-pipeline.example.yml](examples/ci-pipeline.example.yml).
+
+Shell completion for the options:
+
+```sh
+firestorm --completion bash > ~/.local/share/bash-completion/completions/firestorm
+firestorm --completion zsh  > ~/.zfunc/_firestorm      # or: source <(firestorm --completion zsh)
+firestorm --completion fish > ~/.config/fish/completions/firestorm.fish
+```
 
 ## Focused probe packs
 
@@ -511,6 +539,7 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--json`, `--markdown`, `--html`, `--junit` | Also write a JSON report, a Markdown summary, a self-contained HTML report or JUnit XML |
 | `--trend` | Line up 2–20 saved results CSVs and list deliveries that changed; sends nothing |
 | `--max-time` | Stop starting new requests after this many seconds; default no limit |
+| `--quiet` | Print the one-line summary and any `--compare`/`--expect` checks, not the full report |
 | `--from-csv` | Render a saved results CSV again; sends nothing and needs no target |
 | `--fail-on-change` | With `--compare`: exit 3 if anything changed |
 | `--probe`, `--delivery` | Repeatable filters by input-name glob and delivery method |

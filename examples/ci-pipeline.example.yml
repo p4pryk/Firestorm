@@ -1,0 +1,35 @@
+# Example GitHub Actions job: check a lab endpoint after a filter-rule change.
+# Copy it into your own repository; it is not part of Firestorm's own CI.
+#
+# The job starts YOUR lab service on loopback, runs Firestorm against it and fails when
+# an expectation is unmet (exit 4) or an observation changed since the stored baseline
+# (exit 3). A passing job is a matched expectation, not a security pass.
+name: lab-observations
+on: [workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install /path/to/firestorm-checkout
+      # Replace with the command that starts your own lab on 127.0.0.1.
+      - run: python -m firestorm.fixture --port 8765 &
+      - run: |
+          firestorm --url http://127.0.0.1:8765/ --pack reflection --plain --quiet \
+            --max-time 120 \
+            --expect lab/expectations.json \
+            --compare lab/baseline.csv --fail-on-change \
+            --csv run.csv --html report.html --junit junit.xml
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firestorm-report
+          path: |
+            run.csv
+            report.html
+            junit.xml

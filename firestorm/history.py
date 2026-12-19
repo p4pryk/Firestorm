@@ -168,6 +168,35 @@ def is_notable(row):
     )
 
 
+def _count(number, singular, plural=None):
+    return f"{number} {singular if number == 1 else plural or singular + 's'}"
+
+
+def headline(rows):
+    """One plain sentence about the run, for people who read nothing else."""
+    probes = [row for row in rows if row.get("phase") != "baseline"]
+    sent = [row for row in probes if row.get("result") != "skipped"]
+    if not sent:
+        return "No probe was sent, so there is nothing to compare."
+    differing = sum(row.get("comparison") == "different_sample" for row in sent)
+    compared = sum(row.get("comparison") in {"same_sample", "different_sample"} for row in sent)
+    parts = []
+    if compared:
+        parts.append(
+            f"{differing} of {_count(compared, 'compared probe row')} got a different response than "
+            f"{'its' if compared == 1 else 'their'} neutral control"
+        )
+    else:
+        parts.append(f"{_count(len(sent), 'probe row')} could not be compared with a clean neutral control")
+    block = sum(row.get("result") == "block_signal" for row in sent)
+    if block:
+        parts.append(f"{block} carry a block signal" if block != 1 else "1 carries a block signal")
+    errors = sum(row.get("result") in {"transport_error", "server_error", "rate_limited"} for row in sent)
+    if errors:
+        parts.append(f"{errors} ended in an error or rate limit" if errors != 1 else "1 ended in an error or rate limit")
+    return "; ".join(parts) + ". These are observations; nothing is confirmed."
+
+
 def has_changes(changes):
     return bool(changes and (changes["changed"] or changes["added"] or changes["removed"]))
 
@@ -204,6 +233,8 @@ def markdown_report(config, outcome, changes=None, limit=200):
         f"- Endpoint: `{str(config.url).replace('`', '')}`",
         *_run_lines(outcome),
         f"- Rows: {len(probes)} probe deliveries, {len(rows) - len(probes)} neutral controls",
+        "",
+        headline(rows),
         "",
         "## Observations",
         "",
@@ -292,6 +323,7 @@ def json_report(config, outcome, changes=None):
         "requests": outcome["requests"],
         "planned": outcome["planned"],
         "elapsed_seconds": outcome["elapsed_seconds"],
+        "headline": headline(outcome["rows"]),
         "summary": {
             "probe_rows": len(probes),
             "control_rows": len(rows) - len(probes),
