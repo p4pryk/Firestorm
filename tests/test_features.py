@@ -974,6 +974,36 @@ class DashboardStateTests(FixtureCase):
         self.assertIn("● reflected", frame)
 
 
+class ExplainTests(FixtureCase):
+    def test_explain_describes_a_row_live_and_offline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = str(Path(directory) / "r.csv")
+            code, out, _ = self.cli("--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--plain",
+                                    "--quiet", "--csv", saved, "--explain", "2", "--explain", "1", "--explain", "99")
+            offline = self.cli("--from-csv", saved, "--plain", "--quiet", "--explain", "2")[1]
+        self.assertEqual(code, 0)
+        for text in ("ROW 2 EXPLAINED", "inert_markup_marker", "auth challenge", "HTTP 401/403/406",
+                     "control inconclusive", "same status and body sample as 12 other rows",
+                     "ROW 1 EXPLAINED", "neutral control", "--explain 99: no row with that number (1-13)"):
+            self.assertIn(text, out)
+        self.assertIn("ROW 2 EXPLAINED", offline)
+
+    def test_offline_explanation_does_not_claim_default_thresholds(self):
+        from rich.console import Console
+
+        from firestorm.terminal_ui import explain_panel
+
+        row = {"id": 1, "phase": "probe", "name": "n", "result": "no_block_signal", "signals": "body_divergence;watch_x"}
+        console = Console(width=200, color_system=None, file=io.StringIO())
+        console.print(explain_panel([row], 1, offline=True))
+        console.print(explain_panel([row], 1))
+        text = console.file.getvalue()
+        self.assertIn("the divergence ratio the run used", text)
+        self.assertIn("below 0.90", text)
+        self.assertIn("watch_phrases", text)
+        self.assertIsNone(explain_panel([row], 2))
+
+
 class TimeLimitTests(FixtureCase):
     def test_time_limit_stops_between_requests(self):
         config = ScanConfig(self.url, interval=0.2, max_time=0.3)

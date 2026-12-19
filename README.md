@@ -153,6 +153,7 @@ Each command below is complete. Replace the URL with your own authorized lab end
 | Keep a baseline, then see what a rule change did | `firestorm --url … --csv before.csv`, change the rule, then `firestorm --url … --csv after.csv --compare before.csv` |
 | Compare two saved runs later, offline | `firestorm --from-csv after.csv --compare before.csv --html report.html` |
 | Write down what you expect and check it | `firestorm --url … --expect expectations.json` (exit 4 when unmet) |
+| Understand one row of a saved run | `firestorm --from-csv run.csv --quiet --explain 13` |
 | Find flaky behaviour | `firestorm --url … --repeat 3 --control-samples 3` |
 | See which deliveries changed over several runs | `firestorm --trend mon.csv tue.csv wed.csv` |
 | Gate a pipeline | `firestorm --url … --quiet --expect e.json --compare base.csv --fail-on-change --junit junit.xml --max-time 120` |
@@ -557,6 +558,7 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--json`, `--markdown`, `--html`, `--junit` | Also write a JSON report, a Markdown summary, a self-contained HTML report or JUnit XML |
 | `--trend` | Line up 2–20 saved results CSVs and list deliveries that changed; sends nothing |
 | `--max-time` | Stop starting new requests after this many seconds; default no limit |
+| `--explain` | Describe one row number in words: why it got its result, what each signal means, which rows share its response; repeatable |
 | `--quiet` | Print the one-line summary and any `--compare`/`--expect` checks, not the full report |
 | `--from-csv` | Render a saved results CSV again; sends nothing and needs no target |
 | `--fail-on-change` | With `--compare`: exit 3 if anything changed |
@@ -640,11 +642,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**173 test cases pass locally on Python 3.13.** The suite includes
+**175 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **109 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **111 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -668,7 +670,7 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 109 feature cases cover repeated controls and their budget, the stability-adjusted
+The 111 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,

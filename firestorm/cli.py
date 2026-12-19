@@ -236,6 +236,9 @@ def parse_args(argv):
     parser.add_argument("--profile", help="JSON file of option defaults; command-line options win")
     parser.add_argument("--plain", action="store_true", help="Disable terminal colors")
     parser.add_argument(
+        "--explain", action="append", type=int, metavar="ROW", help="Describe this row number in words; repeatable"
+    )
+    parser.add_argument(
         "--quiet", action="store_true", help="Print the one-line summary and any checks, not the full report"
     )
     parser.add_argument("--csv", default="firestorm-results.csv")
@@ -253,6 +256,7 @@ def parse_args(argv):
         return args
     if args.trend:
         others = ("url", "host", "allow_remote", "demo", "dry_run", "from_csv", "compare", "expect", "html")
+        others += ("explain",)
         others += ("markdown", "junit", "payloads_only", "extra_payloads")
         if any(getattr(args, name) for name in others):
             parser.error(
@@ -418,6 +422,7 @@ def run(args):
                 expectations=load_expectations(args.expect) if args.expect else None,
                 junit_path=args.junit,
                 quiet=args.quiet,
+                explain=args.explain,
             )
         except (OSError, ValueError) as exc:
             print(f"Input/output error: {exc}", file=sys.stderr)
@@ -494,6 +499,7 @@ def run(args):
             expectations=expectations,
             junit_path=args.junit,
             quiet=args.quiet,
+            explain=args.explain,
         )
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)

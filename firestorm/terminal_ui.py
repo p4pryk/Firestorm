@@ -25,7 +25,7 @@ from rich.text import Text
 from .engine import VERSION, deliveries
 from .expectations import describe, evaluate, selector
 from .history import diff_runs, headline, is_notable, json_report, markdown_report
-from .html_report import html_report
+from .html_report import OFFLINE_MEANINGS, html_report
 from .junit import junit_report
 from .rules import signal_label, signal_reference
 from .runner import ScanConfig, csv_text, planned_requests, run_scan, schedule
@@ -584,6 +584,66 @@ def expectations_panel(checks, limit=30):
     )
 
 
+def explain_panel(rows, row_id, ruleset=None, offline=False):
+    """Everything recorded about one row, in words. ``None`` when the id is not there."""
+    row = next((item for item in rows if item.get("id") == row_id), None)
+    if row is None:
+        return None
+    control = row.get("phase") == "baseline"
+    result = row.get("result") or "skipped"
+    meanings = {code: meaning for code, _, meaning in signal_reference(ruleset)}
+    if offline and ruleset is None:
+        meanings.update(OFFLINE_MEANINGS)
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True, style="bold #93a2b7")
+    grid.add_column(ratio=1)
+
+    def line(label, value, style="#e4e9f0"):
+        grid.add_row(label, value if isinstance(value, Text) else Text(str(value), style=style))
+
+    line("ROW", f"#{row_id}  {'neutral control' if control else row.get('name') or '—'}")
+    line("CATEGORY", row.get("category") or "—", "#aeb7c6")
+    line("DELIVERY", row.get("method") or "—", "#aeb7c6")
+    line("HTTP", _status_cell(row.get("status")))
+    line("OBSERVATION", Text(f"{GLYPHS.get(result, '·')} {result}", style=COLORS.get(result, "#7b879a")))
+    line("WHY", row.get("reason") or "not recorded", "#aeb7c6")
+    if not control:
+        comparison = LABELS.get(row.get("comparison"), "no control")
+        if row.get("baseline_status") is not None:
+            comparison += f"  (control answered HTTP {row['baseline_status']})"
+        if row.get("similarity") is not None:
+            comparison += f"  ·  body similarity {row['similarity'] * 100:.0f}%"
+        line("VS CONTROL", comparison, "#aeb7c6")
+    if row.get("attempts"):
+        line("REPEATS", f"{row.get('attempts_agree')} of {row['attempts']} attempts agreed", "#aeb7c6")
+    if row.get("expectation"):
+        line("EXPECTATION", row["expectation"], EMBER if row["expectation"] == "unmet" else "#6fd3c3")
+    timing = "—" if row.get("elapsed_ms") is None else f"{row['elapsed_ms']:g} ms"
+    sampled = f"{row.get('body_bytes_sampled') or 0} bytes sampled"
+    line("RESPONSE", f"{timing}  ·  {sampled}{' (truncated)' if row.get('body_truncated') else ''}", "#aeb7c6")
+    group = row.get("response_group")
+    if group:
+        mates = [item for item in rows if item.get("response_group") == group and item is not row]
+        names = list(dict.fromkeys("neutral control" if m.get("phase") == "baseline" else str(m.get("name")) for m in mates))
+        shown = ", ".join(names[:5]) + (f" +{len(names) - 5}" if len(names) > 5 else "")
+        text = f"{group}  ·  same status and body sample as {len(mates)} other rows"
+        line("GROUP", text + (f": {shown}" if shown else ""), "#aeb7c6")
+    codes = [code for code in (row.get("signals") or "").split(";") if code]
+    for index, code in enumerate(codes):
+        meaning = meanings.get(code) or (
+            "A phrase listed under watch_phrases in the run's rules file is in the sampled body."
+            if code.startswith("watch_")
+            else "No description for this code in this version."
+        )
+        text = Text(f"● {signal_label(code)}  ", style=_signal_style(code))
+        text.append(meaning, style="#aeb7c6")
+        line("SIGNALS" if index == 0 else "", text)
+    if not codes:
+        line("SIGNALS", "none", "#7b879a")
+    line("", Text("Unconfirmed: this row is an observation, not proof of a block or an exploit.", style="#7b879a"))
+    return Panel(grid, border_style=EMBER, title=f"ROW {row_id} EXPLAINED", title_align="left", padding=(1, 2))
+
+
 def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all", checks=None, quiet=False):
     console.print(Text("  " + headline(rows), style="bold #e4e9f0"))
     console.print()
@@ -959,6 +1019,7 @@ def run_terminal(
     expectations=None,
     junit_path=None,
     quiet=False,
+    explain=None,
 ):
     # Record only when an SVG was asked for; dashboard frames are never recorded.
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
@@ -1006,6 +1067,7 @@ def run_terminal(
         expectations,
         junit_path,
         quiet,
+        explain,
     )
 
 
@@ -1024,6 +1086,7 @@ def render_saved(
     expectations=None,
     junit_path=None,
     quiet=False,
+    explain=None,
 ):
     """Render a saved results CSV again. Nothing is sent."""
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
@@ -1054,6 +1117,7 @@ def render_saved(
         expectations,
         junit_path,
         quiet,
+        explain,
     )
 
 
@@ -1071,6 +1135,7 @@ def _finish(
     expectations=None,
     junit_path=None,
     quiet=False,
+    explain=None,
 ):
     changes = diff_runs(previous, outcome["rows"]) if previous is not None else None
     outcome["changes"] = changes
@@ -1095,6 +1160,12 @@ def _finish(
     if json_path:
         Path(json_path).write_text(json_report(config, outcome, changes), encoding="utf-8")
         console.print("[dim]JSON saved:[/]", Text(str(json_path)))
+    for row_id in explain or ():
+        panel = explain_panel(outcome["rows"], row_id, config.rules, outcome.get("offline"))
+        if panel is None:
+            console.print(f"[dim]--explain {row_id}: no row with that number (1-{len(outcome['rows'])}).[/]")
+        else:
+            console.print(panel)
     if junit_path:
         Path(junit_path).write_text(junit_report(config, outcome, changes), encoding="utf-8")
         console.print("[dim]JUnit XML saved:[/]", Text(str(junit_path)))
