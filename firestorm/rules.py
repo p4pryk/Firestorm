@@ -78,6 +78,8 @@ class RuleSet:
     divergence_ratio: float = DIVERGENCE_RATIO
     latency_factor: float = LATENCY_FACTOR
     latency_floor_ms: float = LATENCY_FLOOR_MS
+    # ((name, (phrase, ...)), ...): operator-named phrases reported as watch_<name>.
+    watch: tuple = ()
 
 
 DEFAULT_RULES = RuleSet()
@@ -87,7 +89,28 @@ _RULE_KEYS = {
     "divergence_ratio",
     "latency_factor",
     "latency_floor_ms",
+    "watch_phrases",
 }
+_WATCH_NAME = re.compile(r"[a-z][a-z0-9_]{1,23}")
+
+
+def _watch(data):
+    """Named phrase lists. They add a signal and never change a row's result."""
+    groups = data.get("watch_phrases", {})
+    if not isinstance(groups, dict) or len(groups) > 10:
+        raise ValueError("rules: watch_phrases must be an object with at most 10 names")
+    watch = []
+    for name, phrases in groups.items():
+        if not _WATCH_NAME.fullmatch(str(name)):
+            raise ValueError("rules: a watch name is 2-24 characters of a-z, 0-9 and _, starting with a letter")
+        if (
+            not isinstance(phrases, list)
+            or not 1 <= len(phrases) <= 20
+            or not all(isinstance(item, str) and 4 <= len(item.strip()) <= 200 for item in phrases)
+        ):
+            raise ValueError(f"rules: watch_phrases.{name} must be 1-20 strings of 4-200 characters")
+        watch.append((name, tuple(dict.fromkeys(item.strip().lower() for item in phrases))))
+    return tuple(watch)
 
 
 def _number(data, key, default, low, high):
@@ -129,6 +152,7 @@ def load_ruleset(path):
         divergence_ratio=_number(data, "divergence_ratio", DIVERGENCE_RATIO, 0.01, 1),
         latency_factor=_number(data, "latency_factor", LATENCY_FACTOR, 1, 100),
         latency_floor_ms=_number(data, "latency_floor_ms", LATENCY_FLOOR_MS, 0, 600000),
+        watch=_watch(data),
     )
 
 
@@ -152,6 +176,7 @@ SIGNAL_LABELS = {
     "retry_after": "retry-after",
     "reflected": "reflected",
     "vendor_string": "vendor string",
+    "status_shift": "status shift",
     "content_type_shift": "content-type shift",
     "body_divergence": "divergence",
     "latency_outlier": "latency outlier",
@@ -161,6 +186,13 @@ SIGNAL_LABELS = {
     "connection_failed": "connection failed",
     "tls_error": "tls error",
 }
+
+
+def signal_label(code):
+    """Human label for a signal code, including operator-named ``watch_`` signals."""
+    if code in SIGNAL_LABELS:
+        return SIGNAL_LABELS[code]
+    return "watch: " + code[6:].replace("_", " ") if code.startswith("watch_") else code
 
 
 def signal_reference(ruleset=None):
@@ -178,6 +210,7 @@ def signal_reference(ruleset=None):
         "rate_limit": "HTTP 429. The run stops; the source is unknown.",
         "redirect": "HTTP 3xx. Never followed.",
         "server_error": "HTTP 5xx from the server or an intermediary.",
+        "status_shift": "The HTTP status differs from the neutral control's.",
         "content_type_shift": "The content-type family differs from the neutral control's.",
         "body_divergence": f"Body similarity to the control is below {rules.divergence_ratio:.2f} "
         f"(or below the control's own stability minus {STABILITY_MARGIN:.2f}).",
@@ -190,7 +223,14 @@ def signal_reference(ruleset=None):
         "connection_failed": "The connection could not be established.",
         "tls_error": "The TLS handshake or certificate verification failed.",
     }
-    return [(code, label, meanings[code]) for code, label in SIGNAL_LABELS.items()]
+    reference = [(code, label, meanings[code]) for code, label in SIGNAL_LABELS.items()]
+    for name, phrases in rules.watch:
+        meaning = (
+            f"One of {len(phrases)} phrases you listed under watch_phrases.{name} is in the sampled "
+            "body. Informational: it never changes a result, and a reflected probe can match too."
+        )
+        reference.append((f"watch_{name}", signal_label(f"watch_{name}"), meaning))
+    return reference
 
 
 def content_type_class(content_type: str | None) -> str:
@@ -275,6 +315,11 @@ def classify(status_code, body, custom_block_status=None, *, headers=None, probe
     if token and token.lower() in lowered:
         signals.append(Signal("reflected", SIGNAL_LABELS["reflected"], f"echoed {token!r}"))
 
+    for name, watched in (ruleset or DEFAULT_RULES).watch:
+        hit = next((phrase for phrase in watched if phrase in lowered), None)
+        if hit:
+            signals.append(Signal(f"watch_{name}", signal_label(f"watch_{name}"), repr(hit)))
+
     vendor = _VENDOR.search(lowered)
     if vendor:
         detail = f"{vendor.group(0)!r} (not a block)"
@@ -310,6 +355,10 @@ def comparison_signals(row, baseline, *, body=None, baseline_body=None, ruleset=
     similarity = None
     if baseline is None or baseline.get("result") != "no_block_signal" or baseline.get("_unstable"):
         return similarity, tuple(signals)
+
+    if row.get("status") is not None and baseline.get("status") not in (None, row["status"]):
+        detail = f"{baseline['status']} -> {row['status']}"
+        signals.append(Signal("status_shift", SIGNAL_LABELS["status_shift"], detail))
 
     probe_ct = row.get("content_type_class")
     base_ct = baseline.get("content_type_class")

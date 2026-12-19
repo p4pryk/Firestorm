@@ -18,7 +18,10 @@ jobs:
       - run: python -W error::ResourceWarning -m unittest discover -v
       - run: pip-audit -r requirements.txt
       - run: python -m pip install .
-      - run: firestorm --version && firestorm --list-packs --plain && firestorm --demo --pack reflection --plain
+      - run: |
+          firestorm --version && firestorm --list-packs --plain
+          firestorm --demo --pack reflection --plain --csv run.csv --html run.html
+          firestorm --from-csv run.csv --compare run.csv --fail-on-change --plain --table none
         working-directory: ${{ runner.temp }}
   secrets:
     runs-on: ubuntu-latest

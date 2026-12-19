@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.9.0 — Unreleased
+
+- Add `--html PATH`: a self-contained HTML report with summary cards, observation
+  distribution, signal meanings, coverage matrix, response groups, changes and every row.
+  It has no scripts, loads nothing from the network and contains no response bodies.
+- Add `--from-csv FILE`: render a saved results CSV again without sending anything. It
+  works with `--compare`, `--fail-on-change`, `--html`, `--markdown`, `--json`, `--table`
+  and `--save-terminal`, so two saved runs can be compared offline.
+- Add signal `status_shift`: the HTTP status differs from a clean neutral control's. It is
+  left out of `--compare`, which already compares the status, so older CSVs stay comparable.
+- Rules files accept `watch_phrases`: named phrase lists that add a `watch_<name>` signal
+  without changing any result.
+- The JSON report gains `source` (`live_run` or `results_csv`).
+
 ## 3.8.0 — Unreleased
 
 - Add response groups: rows with the same status and identical complete body sample share

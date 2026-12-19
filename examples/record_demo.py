@@ -54,7 +54,7 @@ def capture_compare(url):
     """Second demo run without the configured status, compared with the first."""
     args = [sys.executable, "main.py", "--url", url, "--pack", "demo", "--interval", "0.05", "--no-csv"]
     args += ["--compare", "examples/demo-results.csv", "--save-terminal", "docs/images/compare.svg"]
-    args += ["--markdown", "examples/compare-report.md"]
+    args += ["--markdown", "examples/compare-report.md", "--html", "examples/compare-report.html"]
     run = subprocess.run(
         args, capture_output=True, text=True, check=False, timeout=30, env={**os.environ, "COLUMNS": "132"}
     )

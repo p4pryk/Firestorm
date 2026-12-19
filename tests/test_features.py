@@ -18,6 +18,7 @@ import main
 from firestorm import rules
 from firestorm.engine import transport_signal
 from firestorm.history import diff_runs, is_notable, json_report, load_previous, markdown_report
+from firestorm.html_report import html_report
 from firestorm.runner import (
     ScanConfig,
     assign_response_groups,
@@ -96,6 +97,9 @@ class ControlStabilityTests(FixtureCase):
         self.assertEqual(result["stop_reason"], "budget_reached")
 
 
+OUTCOME = {"stop_reason": "completed", "requests": 0, "planned": 0, "elapsed_seconds": 0.0}
+
+
 class RuleFileTests(FixtureCase):
     def write(self, directory, data):
         path = Path(directory) / "rules.json"
@@ -125,6 +129,48 @@ class RuleFileTests(FixtureCase):
         baseline = {"result": "no_block_signal", "elapsed_ms": 50}
         _, signals = rules.comparison_signals({"status": 200, "elapsed_ms": 120}, baseline, ruleset=ruleset)
         self.assertIn("latency_outlier", {signal.code for signal in signals})
+
+    def test_watch_phrases_add_a_named_signal_without_changing_the_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = {"watch_phrases": {"lab_page": ["Fixture Response"], "absent": ["never present"]}}
+            ruleset = rules.load_ruleset(self.write(directory, data))
+        plain = run_scan(ScanConfig(self.url, interval=0), CORPUS)["rows"]
+        watched = run_scan(ScanConfig(self.url, interval=0, rules=ruleset), CORPUS)["rows"]
+        self.assertEqual([row["result"] for row in plain], [row["result"] for row in watched])
+        self.assertTrue(all(row["signals"] == "watch_lab_page" for row in watched))
+        self.assertTrue(is_notable(watched[-1]))
+        self.assertEqual(rules.signal_label("watch_lab_page"), "watch: lab page")
+        codes = [code for code, _, _ in rules.signal_reference(ruleset)]
+        self.assertIn("watch_absent", codes)
+        page = html_report(ScanConfig(self.url, rules=ruleset), {**OUTCOME, "rows": watched}, None, ruleset)
+        self.assertIn('class="badge watch">watch: lab page', page)
+        self.assertIn("watch_phrases.lab_page", page)
+
+    def test_invalid_watch_phrases_are_rejected(self):
+        bad = (
+            {"watch_phrases": []},
+            {"watch_phrases": {"Bad Name": ["phrase"]}},
+            {"watch_phrases": {"x": ["phrase"]}},
+            {"watch_phrases": {"ok": []}},
+            {"watch_phrases": {"ok": ["abc"]}},
+            {"watch_phrases": {"ok": "phrase"}},
+            {"watch_phrases": {f"name{i}": ["phrase"] for i in range(11)}},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for data in bad:
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    rules.load_ruleset(self.write(directory, data))
+
+    def test_status_shift_needs_a_clean_control_and_is_not_a_change(self):
+        clean = {"status": 200, "result": "no_block_signal"}
+        codes = lambda row, base: {s.code for s in rules.comparison_signals(row, base)[1]}  # noqa: E731
+        self.assertIn("status_shift", codes({"status": 403}, clean))
+        self.assertNotIn("status_shift", codes({"status": 200}, clean))
+        self.assertNotIn("status_shift", codes({"status": None}, clean))
+        self.assertNotIn("status_shift", codes({"status": 200}, {"status": 403, "result": "ambiguous"}))
+        row = {"phase": "probe", "category": "c", "name": "n", "method": "GET+Query", "status": "403"}
+        before, after = {**row, "signals": "auth_challenge"}, {**row, "signals": "auth_challenge;status_shift"}
+        self.assertEqual(diff_runs([before], [after])["changed"], [])
 
     def test_invalid_rule_files_are_rejected(self):
         bad = [
@@ -635,6 +681,96 @@ class ReviewRegressionTests(FixtureCase):
         changes = diff_runs(previous, second)
         self.assertEqual((changes["changed"], changes["added"], changes["removed"]), ([], [], []))
         self.assertEqual(changes["controls_unpaired"], 3)
+
+
+class HtmlAndOfflineTests(FixtureCase):
+    def demo_run(self, directory, name, *extra):
+        path = str(Path(directory) / name)
+        self.cli("--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--csv", path,
+                 "--plain", "--table", "none", *extra)
+        return path
+
+    def test_html_report_is_self_contained_and_escaped(self):
+        name = '<script>alert(1)</script>"><img src=x onerror=1>'
+        config = ScanConfig(self.url + 'echo?"><b>', interval=0)
+        outcome = run_scan(config, {"<i>cat</i>": [{"name": name, "value": "firestorm-secret-body-marker"}]})
+        page = html_report(config, outcome, diff_runs([], outcome["rows"]))
+        self.assertTrue(page.startswith("<!doctype html>"))
+        self.assertIn("default-src 'none'; style-src 'unsafe-inline'", page)
+        for forbidden in ("<script", "<img", "<i>cat", "onerror=1>", "javascript:", "http-equiv=\"refresh"):
+            self.assertNotIn(forbidden, page)
+        self.assertNotIn(" src=", page.replace("img src=x", ""))
+        self.assertNotIn(" href=", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertIn("UNCONFIRMED", page)
+        self.assertIn("not in previous run", page)
+        self.assertNotIn("firestorm-secret-body-marker", page)
+        self.assertNotIn("_body", page)
+
+    def test_html_option_writes_the_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "r.html"
+            self.demo_run(directory, "a.csv", "--html", str(page))
+            text = page.read_text(encoding="utf-8")
+        self.assertIn("Notable rows", text)
+        self.assertIn("Coverage matrix", text)
+        self.assertIn("auth challenge", text)
+
+    def test_from_csv_renders_the_same_rows_and_sends_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = self.demo_run(directory, "a.csv")
+            hits = len(self.server.hits)
+            again, report_json = str(Path(directory) / "b.csv"), Path(directory) / "r.json"
+            code, out, err = self.cli("--from-csv", saved, "--csv", again, "--json", str(report_json),
+                                      "--html", str(Path(directory) / "r.html"), "--plain")
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(len(self.server.hits), hits)
+            self.assertIn("nothing sent", out)
+            self.assertEqual(Path(saved).read_text(encoding="utf-8"), Path(again).read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(report_json.read_text(encoding="utf-8"))["source"], "results_csv")
+            self.assertIn("nothing was sent", (Path(directory) / "r.html").read_text(encoding="utf-8"))
+
+    def test_from_csv_compares_two_saved_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            before = self.demo_run(directory, "a.csv")
+            after = self.demo_run(directory, "b.csv", "--block-status", "403")
+            report_md = Path(directory) / "r.md"
+            same = self.cli("--from-csv", before, "--compare", before, "--fail-on-change", "--plain")
+            code, out, _ = self.cli("--from-csv", after, "--compare", before, "--fail-on-change",
+                                    "--markdown", str(report_md), "--plain", "--table", "none")
+            self.assertEqual(same[0], 0)
+            self.assertEqual(code, 3)
+            self.assertIn("CHANGES SINCE PREVIOUS RUN", out)
+            self.assertIn("nothing was sent", report_md.read_text(encoding="utf-8"))
+
+    def test_from_csv_rejects_targets_and_bad_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = self.demo_run(directory, "a.csv")
+            for extra in (["--url", self.url], ["--demo"], ["--dry-run"], ["--fail-on-change"]):
+                with self.subTest(extra=extra):
+                    self.assertEqual(self.cli("--from-csv", saved, *extra)[0], 2)
+            bad = {
+                "number.csv": "name,method,result,status\nn,GET+Query,no_block_signal,abc\n",
+                "result.csv": "name,method,result\nn,GET+Query,[bold]pwned\n",
+                "nan.csv": "name,method,result,similarity\nn,GET+Query,skipped,nan\n",
+                "empty.csv": "name,method,result\n",
+                "other.csv": "a,b\n1,2\n",
+            }
+            for name, text in bad.items():
+                with self.subTest(name=name):
+                    path = Path(directory) / name
+                    path.write_text(text, encoding="utf-8")
+                    code, _, err = self.cli("--from-csv", str(path), "--plain")
+                    self.assertEqual(code, 2)
+                    self.assertIn("Input/output error", err)
+
+    def test_older_csv_without_newer_columns_still_renders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old.csv"
+            path.write_text("name,method,result,status\n[/x],GET+Query,block_signal,403\n", encoding="utf-8")
+            code, out, err = self.cli("--from-csv", str(path), "--plain")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("[/x]", out)
 
 
 class DemoTests(FixtureCase):
