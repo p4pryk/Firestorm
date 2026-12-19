@@ -26,6 +26,7 @@ from .engine import VERSION, deliveries
 from .expectations import describe, evaluate, selector
 from .history import diff_runs, is_notable, json_report, markdown_report
 from .html_report import html_report
+from .junit import junit_report
 from .rules import signal_label, signal_reference
 from .runner import ScanConfig, csv_text, planned_requests, run_scan, schedule
 
@@ -145,6 +146,7 @@ def _hbar(value, peak, width):
 
 SPARK_WIDTH = 40
 AUTO_TABLE_ROWS = 150
+MATRIX_ROWS, MATRIX_COLUMNS = 40, 12
 
 
 def _buckets(values, width=SPARK_WIDTH):
@@ -337,10 +339,15 @@ def matrix_panel(probes):
     for row in probes:
         key = (str(row.get("category") or "—"), str(row.get("method") or "—"))
         cells.setdefault(key, Counter())[row.get("result") or "skipped"] += 1
+    # A saved file can name thousands of categories and deliveries; the grid stays bounded.
+    hidden = max(0, len(categories) - MATRIX_ROWS), max(0, len(methods) - MATRIX_COLUMNS)
+    categories, methods = categories[:MATRIX_ROWS], methods[:MATRIX_COLUMNS]
     table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
     table.add_column("CATEGORY", no_wrap=True, overflow="ellipsis", style="#c6cedb")
     for method in methods:
         table.add_column(method, no_wrap=True)
+    if any(hidden):
+        table.caption = f"{hidden[0]} more categories and {hidden[1]} more deliveries are in the CSV."
     for category in categories:
         line = [Text(category)]
         for method in methods:
@@ -844,6 +851,7 @@ def run_terminal(
     markdown_path=None,
     html_path=None,
     expectations=None,
+    junit_path=None,
 ):
     # Record only when an SVG was asked for; dashboard frames are never recorded.
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
@@ -889,6 +897,7 @@ def run_terminal(
         markdown_path,
         html_path,
         expectations,
+        junit_path,
     )
 
 
@@ -905,6 +914,7 @@ def render_saved(
     html_path=None,
     ruleset=None,
     expectations=None,
+    junit_path=None,
 ):
     """Render a saved results CSV again. Nothing is sent."""
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
@@ -933,6 +943,7 @@ def render_saved(
         markdown_path,
         html_path,
         expectations,
+        junit_path,
     )
 
 
@@ -948,6 +959,7 @@ def _finish(
     markdown_path,
     html_path,
     expectations=None,
+    junit_path=None,
 ):
     changes = diff_runs(previous, outcome["rows"]) if previous is not None else None
     outcome["changes"] = changes
@@ -971,9 +983,12 @@ def _finish(
     if json_path:
         Path(json_path).write_text(json_report(config, outcome, changes), encoding="utf-8")
         console.print("[dim]JSON saved:[/]", Text(str(json_path)))
+    if junit_path:
+        Path(junit_path).write_text(junit_report(config, outcome, changes), encoding="utf-8")
+        console.print("[dim]JUnit XML saved:[/]", Text(str(junit_path)))
     if screenshot:
         if str(screenshot).lower().endswith((".html", ".htm")):
             console.save_html(screenshot, inline_styles=True)
         else:
-            console.save_svg(screenshot, title="Firestorm · actual local fixture run")
+            console.save_svg(screenshot, title="Firestorm · observation report")
     return outcome

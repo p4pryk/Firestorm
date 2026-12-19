@@ -14,6 +14,13 @@ from .history import is_notable
 from .rules import SIGNAL_LABELS, signal_label, signal_reference
 
 ROW_LIMIT = 2000
+MATRIX_ROWS, MATRIX_COLUMNS = 60, 12
+OFFLINE_MEANINGS = {
+    "denial_phrase": "A denial phrase from the run's rules is in the sampled body. Application text or a "
+    "reflected probe can match too.",
+    "body_divergence": "Body similarity to the control is below the divergence ratio the run used.",
+    "latency_outlier": "Markedly slower than the control, by the latency thresholds the run used.",
+}
 GLYPHS = {
     "block_signal": "⚑",
     "no_block_signal": "·",
@@ -254,6 +261,8 @@ def _matrix(probes):
     for row in probes:
         key = (str(row.get("category") or "—"), str(row.get("method") or "—"))
         cells.setdefault(key, Counter())[row.get("result") or "skipped"] += 1
+    hidden = max(0, len(categories) - MATRIX_ROWS), max(0, len(methods) - MATRIX_COLUMNS)
+    categories, methods = categories[:MATRIX_ROWS], methods[:MATRIX_COLUMNS]
     lines = []
     for category in categories:
         line = f'<td class="name">{_e(category)}</td>'
@@ -264,7 +273,12 @@ def _matrix(probes):
             )
             line += f"<td>{marks or '<span class=dim>–</span>'}</td>"
         lines.append(f"<tr>{line}</tr>")
-    return _table(("Category", *methods), lines)
+    more = (
+        f'<p class="dim">{hidden[0]} more categories and {hidden[1]} more deliveries are in the CSV.</p>'
+        if any(hidden)
+        else ""
+    )
+    return _table(("Category", *methods), lines) + more
 
 
 def _groups(rows, limit=12):
@@ -363,6 +377,12 @@ def html_report(config, outcome, changes=None, ruleset=None):
     signals = Counter(code for row in rows for code in _codes(row))
     notable = [row for row in rows if is_notable(row)]
     meanings = {code: meaning for code, _, meaning in signal_reference(ruleset)}
+    if outcome.get("offline") and ruleset is None:
+        # The thresholds of a saved run are not in its CSV; do not print the defaults as if they were.
+        meanings.update(OFFLINE_MEANINGS)
+    for code in signals:
+        if code.startswith("watch_"):
+            meanings.setdefault(code, "A phrase listed under watch_phrases in the run's rules file is in the sampled body. Informational.")
     cards = (
         ("PROBES", len(probes), ""),
         ("CONTROLS", len(rows) - len(probes), "no_block_signal"),

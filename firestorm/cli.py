@@ -134,6 +134,7 @@ def parse_args(argv):
         help="Evidence rows to print; the CSV always has every row",
     )
     parser.add_argument("--markdown", help="Also write a Markdown summary to this path")
+    parser.add_argument("--junit", help="Also write JUnit XML for --expect and --compare checks to this path")
     parser.add_argument("--html", help="Also write a self-contained HTML report to this path")
     parser.add_argument(
         "--from-csv", help="Render a saved results CSV again (with --compare, --html ...); sends nothing"
@@ -191,6 +192,13 @@ def parse_args(argv):
         sending = ("url", "host", "allow_remote", "demo", "dry_run", "payloads_only", "extra_payloads")
         if any(getattr(args, name) for name in sending):
             parser.error("--from-csv sends nothing; do not combine it with a target, inputs or --dry-run")
+        # Options that shape a live run would be silently ignored here; say so instead.
+        live = ("category", "probe", "delivery", "block_status", "no_baseline", "pack", "repeat")
+        live += ("control_samples", "max_requests", "timeout", "interval", "port")
+        ignored = [name for name in live if getattr(args, name) != parser.get_default(name)]
+        if ignored:
+            names = ", ".join("--" + name.replace("_", "-") for name in ignored)
+            parser.error(f"--from-csv renders the saved rows as they are; {names} applies only to a live run")
         if args.fail_on_change and not args.compare:
             parser.error("--fail-on-change needs --compare")
         if not any(item == "--csv" or item.startswith("--csv=") for item in argv):
@@ -310,6 +318,7 @@ def run(args):
                 html_path=args.html,
                 ruleset=load_ruleset(args.rules) if args.rules else None,
                 expectations=load_expectations(args.expect) if args.expect else None,
+                junit_path=args.junit,
             )
         except (OSError, ValueError) as exc:
             print(f"Input/output error: {exc}", file=sys.stderr)
@@ -383,6 +392,7 @@ def run(args):
             markdown_path=args.markdown,
             html_path=args.html,
             expectations=expectations,
+            junit_path=args.junit,
         )
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)

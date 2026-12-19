@@ -253,7 +253,7 @@ phrase lists live in that one small, auditable file.
 | `retry_after` / `rate_limit` | A `Retry-After` header, or HTTP 429. Source unknown. |
 | `redirect` | HTTP 3xx; `Location` noted, never followed. |
 | `status_shift` | The HTTP status differs from the neutral control's (e.g. `200 → 403`). Not reported when the control itself was denied or unstable. |
-| `watch_<name>` | A phrase you listed under `watch_phrases.<name>` in a rules file is in the sampled body. Informational; it never changes a result. |
+| `watch_<name>` | A phrase you listed under `watch_phrases.<name>` in a rules file is in the sampled body. Informational: it never changes a result and does not make a row notable on its own. |
 | `content_type_shift` | The response content-type family differs from the neutral control's (e.g. `html → json`). |
 | `body_divergence` | The sampled body is below a `0.90` similarity ratio against the neutral control. Dynamic content, reflection and validation all cause divergence. |
 | `inconsistent` | With `--repeat`: the same delivery did not get the same status and body sample every time. Rate limiting, caching, load balancing or a stateful filter can all cause it. |
@@ -367,10 +367,16 @@ rule, an application deploy, a cache or ordinary nondeterminism caused it.
 `--json PATH` writes the same minimized rows as the CSV together with result and signal
 counts and, with `--compare`, the change list. `--markdown PATH` writes a summary for a
 ticket or review: counts, changes and the notable rows. `--html PATH` writes a
-self-contained page with the summary, signal meanings, coverage matrix, response groups,
-changes and every row. Its content security policy allows only its own stylesheet: no
+self-contained page with the summary, signal meanings, a latency chart, coverage matrix,
+response groups, changes, expectations and every row, with filter buttons for notable rows
+and each result. Its content security policy allows only its own stylesheet: no
 scripts, images, fonts or network requests. None of the three includes response bodies
 or input values.
+
+`--junit PATH` writes JUnit XML for pipelines that display test reports. It contains one
+case for the run itself (an error on a 429, transport or server error), one per
+`--expect` rule and one per delivery that changed under `--compare`. A passing case is a
+matched expectation or an unchanged observation, not a security pass.
 
 ### Render a saved run again
 
@@ -385,6 +391,8 @@ python main.py --from-csv after.csv --compare before.csv --html report.html --fa
 The endpoint, stop reason and total time are not stored in the CSV, so an offline report
 shows them as not recorded. Exit codes are 0, 2 for an unreadable file, and 3 with
 `--fail-on-change`; exit 1 is reserved for live runs. `--csv` is written only when given.
+Options that only shape a live run, such as `--category`, `--probe`, `--pack` or
+`--repeat`, are rejected here instead of being ignored.
 
 `--fail-on-change` turns the comparison into a check for a pipeline: the run exits **3**
 when any delivery changed, appeared or disappeared. Exit 1 (a 429, transport or server
@@ -488,7 +496,7 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--control-samples` | Send each neutral control 1–5 times and record its stability; default 1 |
 | `--rules` | JSON file with extra denial phrases and signal thresholds |
 | `--compare` | Earlier Firestorm CSV; report what changed since that run |
-| `--json`, `--markdown`, `--html` | Also write a JSON report, a Markdown summary or a self-contained HTML report |
+| `--json`, `--markdown`, `--html`, `--junit` | Also write a JSON report, a Markdown summary, a self-contained HTML report or JUnit XML |
 | `--from-csv` | Render a saved results CSV again; sends nothing and needs no target |
 | `--fail-on-change` | With `--compare`: exit 3 if anything changed |
 | `--probe`, `--delivery` | Repeatable filters by input-name glob and delivery method |

@@ -12,7 +12,7 @@ from collections import Counter
 
 from .engine import FIELDS, RESULTS, VERSION
 from .expectations import describe, selector
-from .runner import csv_safe
+from .runner import clean_text, csv_safe
 
 COMPARED = ("status", "result", "comparison", "signals")
 # Timing is too noisy to treat as a change between two separate runs.
@@ -40,23 +40,24 @@ def _keyed(rows):
     return keyed
 
 
-def load_previous(path):
+def load_previous(path, label="comparison file"):
     try:
-        return _read_previous(path)
+        return _read_previous(path, label)
     except csv.Error as exc:
-        raise ValueError(f"cannot read comparison file: {exc}") from exc
+        raise ValueError(f"cannot read {label}: {exc}") from exc
 
 
-def _read_previous(path):
+def _read_previous(path, label):
     with open(path, encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not {"name", "method", "result"} <= set(reader.fieldnames):
-            raise ValueError("comparison file is not a Firestorm results CSV")
+            raise ValueError(f"{label} is not a Firestorm results CSV")
         rows = []
         for row in reader:
             if len(rows) >= MAX_PREVIOUS_ROWS:
-                raise ValueError("comparison file has too many rows")
-            rows.append(row)
+                raise ValueError(f"{label} has too many rows")
+            # A saved file is input like any other: no terminal escapes from its fields.
+            rows.append({key: clean_text(value) for key, value in row.items()})
     return rows
 
 
@@ -66,24 +67,43 @@ _FLOATS = ("elapsed_ms", "similarity", "control_stability")
 
 def load_results(path):
     """Read a Firestorm results CSV back into typed rows, to render it again offline."""
-    rows = load_previous(path)
+    rows = load_previous(path, "results file")
     for number, row in enumerate(rows, 2):
         for key, value in list(row.items()):
             row[key] = None if value in ("", None) or key is None else value
         try:
             for key in _INTEGERS:
                 if row.get(key) is not None:
+                    if not (row[key].isascii() and row[key].isdigit() and len(row[key]) <= 12):
+                        raise ValueError(key)
                     row[key] = int(row[key])
             for key in _FLOATS:
                 if row.get(key) is not None:
                     # Keep whole numbers whole, so a re-exported CSV is identical.
-                    row[key] = int(row[key]) if row[key].lstrip("-").isdigit() else float(row[key])
+                    whole = row[key].isascii() and row[key].isdigit() and len(row[key]) <= 12
+                    row[key] = int(row[key]) if whole else float(row[key])
         except ValueError as exc:
             raise ValueError(f"results file line {number}: a numeric column is not a number") from exc
         if any(isinstance(row.get(key), float) and not math.isfinite(row[key]) for key in _FLOATS):
             raise ValueError(f"results file line {number}: a numeric column is not finite")
+        ranges = (
+            ("status", 100, 599),
+            ("baseline_status", 100, 599),
+            ("id", 0, 10**9),
+            ("body_bytes_sampled", 0, 10**9),
+            ("elapsed_ms", 0, 10**9),
+            ("similarity", 0, 1),
+            ("control_stability", 0, 1),
+            ("attempts", 1, 5),
+            ("attempts_agree", 0, 5),
+        )
+        for key, low, high in ranges:
+            if row.get(key) is not None and not low <= row[key] <= high:
+                raise ValueError(f"results file line {number}: {key} is out of range")
         row["body_truncated"] = str(row.get("body_truncated")).lower() == "true"
-        row["phase"] = row.get("phase") or "probe"
+        # CSVs from before the phase column still mark their controls by name.
+        control = row.get("category") == "baseline" and row.get("name") == "neutral_control"
+        row["phase"] = row.get("phase") or ("baseline" if control else "probe")
         if row.get("result") not in RESULTS or row["phase"] not in {"probe", "baseline"}:
             raise ValueError(f"results file line {number}: unknown result or phase")
     if not rows:
@@ -135,7 +155,12 @@ def is_notable(row):
     if row.get("phase") == "baseline":
         return row.get("result") != "no_block_signal"
     # A vendor name alone is informational and must not make every row notable.
-    signals = set((row.get("signals") or "").split(";")) - {"", "vendor_string"}
+    # Nor may a watched phrase, which the neutral control can carry as well.
+    signals = {
+        code
+        for code in (row.get("signals") or "").split(";")
+        if code and code != "vendor_string" and not code.startswith("watch_")
+    }
     return bool(
         row.get("result") != "no_block_signal"
         or signals

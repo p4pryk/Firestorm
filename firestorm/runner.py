@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from threading import Event
@@ -125,7 +126,12 @@ def schedule(corpus, baseline=True, control_samples=1, only=None, repeat=1):
                     controls.add(key)
                     control = {"phase": "baseline", "category": "baseline", "name": "neutral_control"}
                     steps.extend({**control, "method": method} for _ in range(control_samples))
-                probe = {"phase": "probe", "category": category, "name": payload.get("name"), "method": method}
+                probe = {
+                    "phase": "probe",
+                    "category": clean_text(category),
+                    "name": clean_text(payload.get("name")),
+                    "method": method,
+                }
                 steps.extend({**probe, "attempt": attempt} for attempt in range(1, repeat + 1))
     return steps
 
@@ -238,6 +244,7 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         for row in rows:
             for key in [key for key in row if key.startswith("_")]:
                 del row[key]
+            row.update(category=clean_text(row.get("category")), name=clean_text(row.get("name")))
         assign_response_groups(rows)
     planned = schedule(
         corpus, config.baseline, config.control_samples, config.only_deliveries, config.repeat
@@ -289,6 +296,14 @@ def assign_response_groups(rows):
         key = (row["status"], row["sample_sha256"])
         row["response_group"] = groups.setdefault(key, group_label(len(groups)))
     return len(groups)
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean_text(value):
+    """Replace control characters, so a name cannot carry terminal escape sequences."""
+    return _CONTROL_CHARS.sub(" ", value) if isinstance(value, str) else value
 
 
 def csv_safe(value):

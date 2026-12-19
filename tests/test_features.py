@@ -18,7 +18,14 @@ import main
 from firestorm import rules
 from firestorm.engine import transport_signal
 from firestorm.expectations import evaluate, has_unmet, load_expectations
-from firestorm.history import diff_runs, is_notable, json_report, load_previous, markdown_report
+from firestorm.history import (
+    diff_runs,
+    is_notable,
+    json_report,
+    load_previous,
+    load_results,
+    markdown_report,
+)
 from firestorm.html_report import html_report
 from firestorm.runner import (
     ScanConfig,
@@ -139,7 +146,8 @@ class RuleFileTests(FixtureCase):
         watched = run_scan(ScanConfig(self.url, interval=0, rules=ruleset), CORPUS)["rows"]
         self.assertEqual([row["result"] for row in plain], [row["result"] for row in watched])
         self.assertTrue(all(row["signals"] == "watch_lab_page" for row in watched))
-        self.assertTrue(is_notable(watched[-1]))
+        # The control carries the phrase too, so it must not make every row notable.
+        self.assertFalse(is_notable(watched[-1]))
         self.assertEqual(rules.signal_label("watch_lab_page"), "watch: lab page")
         codes = [code for code, _, _ in rules.signal_reference(ruleset)]
         self.assertIn("watch_absent", codes)
@@ -909,6 +917,132 @@ class HtmlAndOfflineTests(FixtureCase):
             code, out, err = self.cli("--from-csv", str(path), "--plain")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("[/x]", out)
+
+
+class SecondReviewTests(FixtureCase):
+    """Defects found by an independent review of 3.9.0."""
+
+    def saved(self, directory, text, name="r.csv"):
+        path = Path(directory) / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def test_wide_saved_file_keeps_the_matrix_bounded(self):
+        lines = ["name,method,result,category"]
+        lines += [f"n{i},M{i},no_block_signal,c{i}" for i in range(1500)]
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "r.html"
+            started = time.monotonic()
+            code, out, _ = self.cli("--from-csv", self.saved(directory, "\n".join(lines) + "\n"), "--plain",
+                                    "--table", "none", "--html", str(page))
+            size = page.stat().st_size
+        self.assertEqual(code, 0)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertIn("more categories", out)
+        self.assertLess(size, 3_000_000)
+
+    def test_control_characters_never_reach_the_terminal_or_exports(self):
+        text = "name,method,result,signals\nevil\x1b[2J\x1b]0;x\x07,GET+Query,block_signal,watch_\x1b[41mx\n"
+        with tempfile.TemporaryDirectory() as directory:
+            again = Path(directory) / "again.csv"
+            code, out, _ = self.cli("--from-csv", self.saved(directory, text), "--plain", "--csv", str(again))
+            self.assertEqual(code, 0)
+            self.assertNotIn("\x1b", out)
+            self.assertNotIn("\x07", out)
+            self.assertNotIn("\x1b", again.read_text(encoding="utf-8"))
+        rows = run_scan(ScanConfig(self.url, interval=0), {"c\x1b[31m": [{"name": "n\x1b[2J", "value": "v"}]})["rows"]
+        self.assertTrue(all("\x1b" not in f"{row['category']}{row['name']}" for row in rows))
+        self.assertTrue(all("\x1b" not in f"{step['category']}{step['name']}" for step in schedule({"c\x1b": [{"name": "\x1bn", "value": "v"}]})))
+
+    def test_offline_report_does_not_print_default_thresholds_as_the_runs(self):
+        text = "name,method,result,signals\nn,GET+Query,no_block_signal,body_divergence;latency_outlier;watch_fx\n"
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "r.html"
+            self.cli("--from-csv", self.saved(directory, text), "--plain", "--html", str(page))
+            html = page.read_text(encoding="utf-8")
+        self.assertNotIn("below 0.90", html)
+        self.assertNotIn("300 ms", html)
+        self.assertIn("the divergence ratio the run used", html)
+        self.assertIn("watch_phrases in the run", html)
+
+    def test_from_csv_rejects_options_that_only_shape_a_live_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.saved(directory, "name,method,result\nn,GET+Query,skipped\n")
+            options = (["--category", "x"], ["--probe", "x"], ["--delivery", "GET+Query"], ["--pack", "legacy"],
+                       ["--block-status", "403"], ["--no-baseline"], ["--repeat", "2"], ["--control-samples", "2"],
+                       ["--max-requests", "5"], ["--timeout", "1"], ["--interval", "1"])
+            for extra in options:
+                with self.subTest(extra=extra):
+                    code, _, err = self.cli("--from-csv", path, "--plain", *extra)
+                    self.assertEqual(code, 2)
+                    self.assertIn("applies only to a live run", err)
+            self.assertEqual(self.cli("--from-csv", path, "--plain", "--table", "all")[0], 0)
+
+    def test_saved_numbers_are_range_checked_and_errors_name_the_right_file(self):
+        bad = {
+            "status": "name,method,result,status\nn,GET+Query,skipped,-5\n",
+            "elapsed_ms": "name,method,result,elapsed_ms\nn,GET+Query,skipped,-100\n",
+            "similarity": "name,method,result,similarity\nn,GET+Query,skipped,1_0\n",
+            "similarity ": "name,method,result,similarity\nn,GET+Query,skipped,2.5\n",
+            "status ": "name,method,result,status\nn,GET+Query,skipped,٣٠٠\n",
+            "id": "name,method,result,id\nn,GET+Query,skipped," + "9" * 400 + "\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for key, text in bad.items():
+                with self.subTest(key=key):
+                    code, _, err = self.cli("--from-csv", self.saved(directory, text), "--plain")
+                    self.assertEqual(code, 2)
+                    self.assertIn("results file line 2", err)
+            code, _, err = self.cli("--from-csv", "README.md", "--plain")
+            self.assertEqual(code, 2)
+            self.assertIn("results file is not a Firestorm results CSV", err)
+            self.assertNotIn("comparison", err)
+
+    def test_csv_without_phase_column_still_separates_controls(self):
+        text = "category,name,method,result\nbaseline,neutral_control,GET+Query,no_block_signal\nlab,n,GET+Query,no_block_signal\n"
+        with tempfile.TemporaryDirectory() as directory:
+            rows = load_results(self.saved(directory, text))
+        self.assertEqual([row["phase"] for row in rows], ["baseline", "probe"])
+
+
+class JUnitTests(FixtureCase):
+    def test_junit_covers_run_expectations_and_changes(self):
+        import xml.etree.ElementTree as ET
+
+        with tempfile.TemporaryDirectory() as directory:
+            before, report_xml = Path(directory) / "a.csv", Path(directory) / "j.xml"
+            expect = Path(directory) / "e.json"
+            expect.write_text(json.dumps([
+                {"probe": "*", "status": 403},
+                {"probe": "cookie_*", "result": "block_signal"},
+                {"probe": "<absent>\x1b", "status": 200},
+            ]), encoding="utf-8")
+            base = ["--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--plain", "--table", "none"]
+            self.cli(*base, "--csv", str(before), "--block-status", "403")
+            code, out, _ = self.cli(*base, "--no-csv", "--compare", str(before), "--expect", str(expect),
+                                    "--junit", str(report_xml))
+            root = ET.parse(report_xml).getroot()
+            offline = Path(directory) / "o.xml"
+            self.cli("--from-csv", str(before), "--junit", str(offline), "--plain")
+            skipped = ET.parse(offline).getroot().find("testsuite/testcase/skipped")
+        self.assertEqual(code, 4)
+        self.assertIn("JUnit XML saved", out)
+        suites = {suite.get("name"): suite for suite in root}
+        self.assertEqual(set(suites), {"firestorm.run", "firestorm.expectations", "firestorm.changes"})
+        self.assertEqual((suites["firestorm.run"].get("errors"), suites["firestorm.run"].get("failures")), ("0", "0"))
+        self.assertEqual((suites["firestorm.expectations"].get("tests"), suites["firestorm.expectations"].get("failures")), ("3", "2"))
+        self.assertEqual(suites["firestorm.changes"].get("failures"), "13")
+        self.assertIn("not a security pass", report_xml_text := ET.tostring(root, encoding="unicode"))
+        self.assertNotIn("\x1b", report_xml_text)
+        self.assertIsNotNone(skipped)
+
+    def test_junit_marks_an_error_run(self):
+        from firestorm.junit import junit_report
+
+        config = ScanConfig(self.url + "error", interval=0)
+        text = junit_report(config, run_scan(config, CORPUS))
+        self.assertIn('errors="1"', text)
+        self.assertIn("server_error", text)
 
 
 class DemoTests(FixtureCase):

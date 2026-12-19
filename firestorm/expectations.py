@@ -162,7 +162,7 @@ def evaluate(rules, rows):
             else:
                 met += 1
                 row["expectation"] = row["expectation"] or "met"
-    return {"rules": len(rules), "met": met, "unmet": unmet, "unmatched": unmatched}
+    return {"rules": len(rules), "met": met, "unmet": unmet, "unmatched": unmatched, "all": tuple(rules)}
 
 
 def has_unmet(checks):

@@ -7,6 +7,17 @@
   that matched no row are listed in every report; exit code 4. CSV column `expectation`.
 - Add `--repeat N`: send each probe delivery up to five times. CSV columns `attempts` and
   `attempts_agree`; a disagreement adds the `inconsistent` signal. Repeats share the budget.
+- Add `--junit PATH`: JUnit XML with one case per expectation rule, one per changed
+  delivery and one for the run itself, for pipelines that display test reports.
+- HTML report: filter buttons (notable, all, per result, unmet expectations) that work
+  without scripts, a per-probe latency chart, and repeat agreement next to the signals.
+- Fixes from a second independent review: control characters in names and saved files are
+  replaced, so they cannot carry terminal escape sequences; the coverage matrix is bounded
+  for files with thousands of categories; a watched phrase no longer makes a row notable
+  on its own; an offline HTML report no longer prints default thresholds as the run's;
+  `--from-csv` rejects options that only shape a live run instead of ignoring them;
+  saved numbers are range-checked; errors name the results file correctly; controls in
+  CSVs without a `phase` column are recognized.
 - The built-in fixture gains a `flaky` path that denies every second identical request.
 
 ## 3.9.0 — Unreleased
