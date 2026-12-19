@@ -153,6 +153,11 @@ SIGNAL_LABELS = {
     "content_type_shift": "content-type shift",
     "body_divergence": "body divergence",
     "latency_outlier": "latency outlier",
+    "cache_hit": "served from cache",
+    "timeout": "timeout",
+    "connection_reset": "connection closed",
+    "connection_failed": "connection failed",
+    "tls_error": "tls error",
 }
 
 
@@ -175,6 +180,12 @@ def signal_reference(ruleset=None):
         f"(or below the control's own stability minus {STABILITY_MARGIN:.2f}).",
         "latency_outlier": f"At least {floor:g} ms and at least {factor:g}x the control's time.",
         "vendor_string": "A vendor name is in the body. Informational only; never a block signal.",
+        "cache_hit": "The response has an Age header above zero. A cached copy may not reflect "
+        "this request, so its comparison is weaker.",
+        "timeout": "No HTTP headers within the timeout. A drop, a slow server or the network.",
+        "connection_reset": "The connection was closed or reset before HTTP headers arrived.",
+        "connection_failed": "The connection could not be established.",
+        "tls_error": "The TLS handshake or certificate verification failed.",
     }
     return [(code, label, meanings[code]) for code, label in SIGNAL_LABELS.items()]
 
@@ -251,6 +262,9 @@ def classify(status_code, body, custom_block_status=None, *, headers=None, probe
     if status_code in {401, 403, 406} or headers.get("www-authenticate"):
         detail = "WWW-Authenticate header" if headers.get("www-authenticate") else f"HTTP {status_code}"
         signals.append(Signal("auth_challenge", SIGNAL_LABELS["auth_challenge"], detail))
+    age = str(headers.get("age", "")).strip()
+    if age.isdigit() and int(age) > 0:
+        signals.append(Signal("cache_hit", SIGNAL_LABELS["cache_hit"], f"Age {int(age)}"))
     if headers.get("retry-after"):
         signals.append(Signal("retry_after", SIGNAL_LABELS["retry_after"], "Retry-After header"))
 

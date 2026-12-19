@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.8.0 — Unreleased
+
+- Add response groups: rows with the same status and identical complete body sample share
+  a `response_group` letter; the report lists the groups and the evidence table shows them.
+- Add signals `cache_hit` (an `Age` header above zero) and, on rows without HTTP headers,
+  `timeout`, `connection_reset`, `connection_failed` and `tls_error`.
+- Report unusable and duplicate rows from `--payloads-only` and `--extra-payloads` on
+  standard error instead of dropping them silently.
+- Add CSV column `response_group`; the Markdown report shows it for notable rows.
+
 ## 3.7.0 — Unreleased
 
 - Fix the latency sparkline on large runs: it wrapped over many lines; it is now

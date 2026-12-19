@@ -52,6 +52,7 @@ class Handler(BaseHTTPRequestHandler):
             "vendor": (200, "Cloudflare AWS Azure SQL injection waf"),
             "echo": (200, value),
             "large": (200, "a" * 100000),
+            "cached": (200, "Cached fixture response"),
         }
         if case == "slow":
             time.sleep(0.15)
@@ -93,6 +94,8 @@ class Handler(BaseHTTPRequestHandler):
         )
         if status == 302:
             self.send_header("Location", self.server.redirect_to)
+        if case == "cached":
+            self.send_header("Age", "120")
         if status == 429:
             self.send_header("Retry-After", "3600")
         if case in {"broken", "ratebroken"}:

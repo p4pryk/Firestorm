@@ -16,8 +16,18 @@ from pathlib import Path
 
 import main
 from firestorm import rules
+from firestorm.engine import transport_signal
 from firestorm.history import diff_runs, is_notable, json_report, load_previous, markdown_report
-from firestorm.runner import ScanConfig, control_stability, csv_text, planned_requests, run_scan, schedule
+from firestorm.runner import (
+    ScanConfig,
+    assign_response_groups,
+    control_stability,
+    csv_text,
+    group_label,
+    planned_requests,
+    run_scan,
+    schedule,
+)
 from tests.fixture import fixture
 
 CORPUS = {"lab": [{"name": "marker", "value": "firestorm-marker"}]}
@@ -419,6 +429,90 @@ class LargeRunAndProfileTests(FixtureCase):
         self.assertIn("RUN SUMMARY", html)
         self.assertIn("<html", html.lower())
         self.assertNotIn("<script", html.lower())
+
+
+class GroupAndTransportTests(FixtureCase):
+    def test_group_labels(self):
+        self.assertEqual([group_label(i) for i in (0, 25, 26, 27, 701, 702)], ["A", "Z", "AA", "AB", "ZZ", "AAA"])
+
+    def test_rows_with_identical_responses_share_a_group(self):
+        rows = run_scan(ScanConfig(self.url, interval=0), CORPUS)["rows"]
+        self.assertEqual({row["response_group"] for row in rows}, {"A"})
+        echo = run_scan(ScanConfig(self.url + "echo", interval=0), CORPUS)["rows"]
+        self.assertEqual({row["response_group"] for row in echo if row["phase"] == "baseline"}, {"A"})
+        self.assertEqual({row["response_group"] for row in echo if row["phase"] == "probe"}, {"B"})
+        self.assertIn("response_group", csv_text(echo).splitlines()[0])
+
+    def test_truncated_or_missing_samples_have_no_group(self):
+        rows = [
+            {"status": 200, "sample_sha256": "x", "body_truncated": True},
+            {"status": None, "sample_sha256": None, "body_truncated": False},
+            {"status": 200, "sample_sha256": "x", "body_truncated": False},
+            {"status": 403, "sample_sha256": "x", "body_truncated": False},
+        ]
+        self.assertEqual(assign_response_groups(rows), 2)
+        self.assertEqual([row["response_group"] for row in rows], [None, None, "A", "B"])
+
+    def test_report_shows_groups(self):
+        code, out, _ = self.cli(
+            "--url", self.url + "echo", "--pack", "reflection", "--interval", "0", "--no-csv", "--plain"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("RESPONSE GROUPS", out)
+
+    def test_cache_age_is_a_signal_on_probe_and_control(self):
+        rows = run_scan(ScanConfig(self.url + "cached", interval=0), CORPUS)["rows"]
+        self.assertTrue(all("cache_hit" in row["signals"] for row in rows))
+        self.assertNotIn("cache_hit", {s.code for s in rules.classify(200, "", headers={"age": "0"})[2]})
+        self.assertNotIn("cache_hit", {s.code for s in rules.classify(200, "", headers={"age": "soon"})[2]})
+
+    def test_transport_failures_are_named_without_a_cause(self):
+        import requests
+
+        cases = [
+            (requests.exceptions.SSLError("bad certificate"), "tls_error"),
+            (requests.exceptions.ReadTimeout("slow"), "timeout"),
+            (requests.exceptions.ConnectTimeout("slow"), "timeout"),
+            (requests.exceptions.ConnectionError("Connection reset by peer"), "connection_reset"),
+            (requests.exceptions.ConnectionError("RemoteDisconnected('Remote end closed')"), "connection_reset"),
+            (requests.exceptions.ConnectionError("Connection refused"), "connection_failed"),
+        ]
+        for exc, expected in cases:
+            with self.subTest(expected=expected, exc=exc):
+                self.assertEqual([signal.code for signal in transport_signal(exc)], [expected])
+        self.assertEqual(transport_signal(ValueError("x")), ())
+
+    def test_refused_connection_and_timeout_rows(self):
+        refused = run_scan(ScanConfig("http://127.0.0.1:1/", interval=0, max_requests=1), CORPUS)["rows"][0]
+        self.assertEqual((refused["result"], refused["signals"]), ("transport_error", "connection_failed"))
+        self.assertIsNone(refused["response_group"])
+        slow = run_scan(ScanConfig(self.url + "slow", timeout=0.05, interval=0, max_requests=1), CORPUS)
+        self.assertEqual(slow["rows"][0]["signals"], "timeout")
+
+
+class ImportNoteTests(FixtureCase):
+    def test_unusable_and_duplicate_rows_are_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            only = Path(directory) / "only.txt"
+            only.write_text("# comment\nlab|good|firestorm-one\nbroken line\nlab||x\n", encoding="utf-8")
+            extra = Path(directory) / "extra.json"
+            data = {"lab": [{"name": "good", "value": "x"}, {"name": "new", "value": "firestorm-two"}, 5]}
+            extra.write_text(json.dumps(data), encoding="utf-8")
+            code, out, err = self.cli(
+                "--url", self.url, "--payloads-only", str(only), "--extra-payloads", str(extra),
+                "--dry-run", "--plain",
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("2 unusable rows ignored", err)
+        self.assertIn("1 inputs added, 1 dropped as duplicate or near-duplicate, 1 unusable rows ignored", err)
+        self.assertIn("new", out)
+
+    def test_clean_import_prints_no_note(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "only.csv"
+            path.write_text("category,name,value\nlab,good,firestorm-one\n", encoding="utf-8")
+            code, _, err = self.cli("--url", self.url, "--payloads-only", str(path), "--dry-run", "--plain")
+        self.assertEqual((code, err), (0, ""))
 
 
 class ReferenceTests(FixtureCase):

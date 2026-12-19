@@ -1,5 +1,7 @@
 """Load, merge and audit probe inputs without network access."""
 
+from __future__ import annotations
+
 import csv
 import difflib
 import json
@@ -20,7 +22,7 @@ def _similarity_ratio(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
-def _load_extra_payloads_file(path: str) -> Dict[str, List[Payload]]:
+def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
     """Load extra payloads from a user-supplied file.
 
     Supported formats:
@@ -42,14 +44,17 @@ def _load_extra_payloads_file(path: str) -> Dict[str, List[Payload]]:
         if isinstance(data, dict):
             for category, payloads in data.items():
                 if not isinstance(payloads, list):
+                    skipped[0] += 1
                     continue
                 out.setdefault(str(category), [])
                 for item in payloads:
                     if not isinstance(item, dict):
+                        skipped[0] += 1
                         continue
                     name = str(item.get("name", "")).strip()
                     value = str(item.get("value", ""))
                     if not name or not value:
+                        skipped[0] += 1
                         continue
                     out[str(category)].append({**item, "name": name, "value": value})
             return out
@@ -57,11 +62,13 @@ def _load_extra_payloads_file(path: str) -> Dict[str, List[Payload]]:
         if isinstance(data, list):
             for item in data:
                 if not isinstance(item, dict):
+                    skipped[0] += 1
                     continue
                 category = str(item.get("category", "")).strip()
                 name = str(item.get("name", "")).strip()
                 value = str(item.get("value", ""))
                 if not category or not name or not value:
+                    skipped[0] += 1
                     continue
                 out.setdefault(category, []).append({**item, "name": name, "value": value})
             return out
@@ -77,6 +84,7 @@ def _load_extra_payloads_file(path: str) -> Dict[str, List[Payload]]:
                 name = (row.get("name") or "").strip()
                 value = row.get("value") or ""
                 if not category or not name or not value:
+                    skipped[0] += 1
                     continue
                 out.setdefault(category, []).append({"name": name, "value": value})
         return out
@@ -93,17 +101,28 @@ def _load_extra_payloads_file(path: str) -> Dict[str, List[Payload]]:
                 else:
                     parts = raw.split("\t", 2)
                 if len(parts) != 3:
+                    skipped[0] += 1
                     continue
                 category, name, value = parts
                 category = category.strip()
                 name = name.strip()
                 value = value
                 if not category or not name or not value:
+                    skipped[0] += 1
                     continue
                 out.setdefault(category, []).append({"name": name, "value": value})
         return out
 
     raise ValueError(f"Unsupported extra payloads file type: {ext}")
+
+
+def _load_extra_payloads_file(path: str, stats: Dict[str, int] | None = None) -> Dict[str, List[Payload]]:
+    """Load inputs from a file; ``stats["ignored"]`` counts rows that were unusable."""
+    skipped = [0]
+    loaded = _load_rows(path, skipped)
+    if stats is not None:
+        stats["ignored"] = stats.get("ignored", 0) + skipped[0]
+    return loaded
 
 
 def _merge_extra_payloads(

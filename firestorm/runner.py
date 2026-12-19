@@ -209,6 +209,7 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         for row in rows:
             for key in [key for key in row if key.startswith("_")]:
                 del row[key]
+        assign_response_groups(rows)
     reason = (
         "cancelled"
         if cancel.is_set()
@@ -227,6 +228,32 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         ),
         "elapsed_seconds": round(time.monotonic() - started, 2),
     }
+
+
+def group_label(index):
+    """A, B ... Z, AA, AB ... for response groups."""
+    label = ""
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        label = chr(65 + remainder) + label
+    return label
+
+
+def assign_response_groups(rows):
+    """Label rows that received the same status and the same complete body sample.
+
+    Letters follow first appearance. Truncated or missing samples get no group,
+    because two truncated bodies are not known to be equal.
+    """
+    groups = {}
+    for row in rows:
+        row["response_group"] = None
+        if row.get("status") is None or row.get("body_truncated") or not row.get("sample_sha256"):
+            continue
+        key = (row["status"], row["sample_sha256"])
+        row["response_group"] = groups.setdefault(key, group_label(len(groups)))
+    return len(groups)
 
 
 def csv_safe(value):

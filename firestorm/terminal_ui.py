@@ -69,6 +69,11 @@ SIGNAL_STYLE = {
     "auth_challenge": "#d1a35f",
     "retry_after": "#d1a35f",
     "vendor_string": "#7b879a",
+    "cache_hit": "#6fd3c3",
+    "timeout": "#f26d5b",
+    "connection_reset": "#f26d5b",
+    "connection_failed": "#f26d5b",
+    "tls_error": "#f26d5b",
     "redirect": "#a69af8",
     "rate_limit": "#f26d5b",
     "server_error": "#f26d5b",
@@ -268,6 +273,52 @@ def signals_panel(rows):
     )
 
 
+def groups_panel(rows, limit=8):
+    """Which rows received byte-identical responses. Sizes and counts only, no content."""
+    groups = {}
+    for row in rows:
+        label = row.get("response_group")
+        if label:
+            groups.setdefault(label, []).append(row)
+    if not groups:
+        return None
+    ordered = sorted(groups.items(), key=lambda item: (-len(item[1]), len(item[0]), item[0]))
+    peak = len(ordered[0][1])
+    shared = sum(len(members) > 1 for members in groups.values())
+    table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
+    table.add_column("GROUP", no_wrap=True, style="bold " + EMBER)
+    table.add_column("HTTP", no_wrap=True)
+    table.add_column("BYTES", justify="right", no_wrap=True, style="#aeb7c6")
+    table.add_column("ROWS", no_wrap=True)
+    table.add_column("CONTROLS", justify="right", no_wrap=True, style="#8aa0bd")
+    table.add_column("SEEN FOR", ratio=1, no_wrap=True, overflow="ellipsis")
+    for label, members in ordered[:limit]:
+        first = members[0]
+        controls = sum(row.get("phase") == "baseline" for row in members)
+        names = list(dict.fromkeys(str(row.get("name")) for row in members if row.get("phase") != "baseline"))
+        seen = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+        bar = Text(_hbar(len(members), peak, 16), style=EMBER)
+        bar.append(f" {len(members)}", style="#c6cedb")
+        table.add_row(
+            label,
+            _status_cell(first.get("status")),
+            str(first.get("body_bytes_sampled") or 0),
+            bar,
+            str(controls) if controls else "–",
+            Text(seen or "controls only", style="#aeb7c6" if seen else "#7b879a"),
+        )
+    body = [table]
+    if len(ordered) > limit:
+        body.append(Text(f"  … {len(ordered) - limit} smaller groups are in the CSV", style="#7b879a"))
+    return Panel(
+        Group(*body),
+        border_style=SURFACE,
+        title=f"RESPONSE GROUPS  /  {len(groups)} distinct, {shared} shared by more than one row",
+        title_align="left",
+        padding=(1, 2),
+    )
+
+
 def matrix_panel(probes):
     """Category x delivery grid: which observations each combination produced."""
     methods = list(dict.fromkeys(str(row.get("method") or "—") for row in probes))
@@ -366,6 +417,7 @@ def evidence_table(rows, width):
     table.add_column("OBSERVATION", no_wrap=True)
     table.add_column("BASELINE", no_wrap=True)
     if not compact:
+        table.add_column("GRP", no_wrap=True, style="bold " + EMBER)
         table.add_column("SIGNALS", ratio=1)
     last_category = None
     for row in rows:
@@ -403,6 +455,7 @@ def evidence_table(rows, width):
             Text(comparison, style="#aeb7c6"),
         ]
         if not compact:
+            cells.append(str(row.get("response_group") or "–"))
             cells.append(_signal_badges(row.get("signals")))
         table.add_row(*cells)
     return table
@@ -475,6 +528,9 @@ def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"
         console.print(signals_panel(rows))
     if probes:
         console.print(matrix_panel(probes))
+    grouped = groups_panel(rows)
+    if grouped is not None:
+        console.print(grouped)
     shown = rows if table == "all" else [row for row in rows if is_notable(row)] if table == "notable" else []
     if shown:
         console.print(evidence_table(shown, width))

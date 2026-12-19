@@ -207,9 +207,25 @@ def main(argv=None):
         describe_pack(console, args.pack, load_pack(args.pack))
         return 0
     try:
-        corpus = _load_extra_payloads_file(args.payloads_only) if args.payloads_only else load_pack(args.pack)
+        notes = []
+        if args.payloads_only:
+            stats = {}
+            corpus = _load_extra_payloads_file(args.payloads_only, stats)
+            if stats["ignored"]:
+                notes.append(f"{stats['ignored']} unusable rows ignored in {args.payloads_only}")
+        else:
+            corpus = load_pack(args.pack)
         for path in args.extra_payloads:
-            corpus, _ = _merge_extra_payloads(corpus, _load_extra_payloads_file(path))
+            stats = {}
+            corpus, merged = _merge_extra_payloads(corpus, _load_extra_payloads_file(path, stats))
+            dropped = merged["extra_total"] - merged["added"]
+            if stats["ignored"] or dropped:
+                notes.append(
+                    f"{path}: {merged['added']} inputs added, {dropped} dropped as duplicate or "
+                    f"near-duplicate, {stats['ignored']} unusable rows ignored"
+                )
+        for note in notes:
+            print(f"Note: {note}", file=sys.stderr)
         if args.category:
             if set(args.category) - corpus.keys():
                 raise ValueError("unknown category")

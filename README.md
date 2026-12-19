@@ -235,6 +235,8 @@ phrase lists live in that one small, auditable file.
 | `body_divergence` | The sampled body is below a `0.90` similarity ratio against the neutral control. Dynamic content, reflection and validation all cause divergence. |
 | `latency_outlier` | A delivery ≥ 300 ms that is ≥ 3× its control's time. Timing, not attribution. |
 | `vendor_string` | A vendor name appears in the body. **Informational only — explicitly not a block signal.** |
+| `cache_hit` | The response has an `Age` header above zero. A cached copy may not reflect this request, so its comparison is weaker. |
+| `timeout`, `connection_reset`, `connection_failed`, `tls_error` | The kind of transport failure on a row with no HTTP headers. It names what happened, not why: a filter, the server and the network can all drop or reset a connection. |
 
 A neutral control can carry signals too. If the control is `reflected`, the endpoint
 echoes any input, and a reflected probe says little on its own.
@@ -259,7 +261,7 @@ reported as `baseline_inconclusive`.
 thresholds currently in effect, including any `--rules` file. It sends nothing.
 
 Header inspection is behavioral and bounded: only `Location`, `WWW-Authenticate`,
-`Retry-After` and `Content-Type` are read. `Server` and other vendor-identifying
+`Retry-After`, `Content-Type` and `Age` are read. `Server` and other vendor-identifying
 headers are never captured, so the tool does not drift into product fingerprinting.
 
 ## Neutral controls and comparison
@@ -285,6 +287,17 @@ A `different_sample` row also records a `similarity` ratio (0–1) from a bounde
 SequenceMatcher comparison of the two body samples, computed in-process only — the
 bodies themselves are never retained or exported. The report shows it as a percentage
 next to the comparison, and a ratio below `0.90` raises the `body_divergence` signal.
+
+### Response groups
+
+Rows that received the same HTTP status and a byte-identical complete body sample share
+a `response_group` letter (`A`, `B`, …, in order of first appearance). The report lists
+the groups with their status, size and row counts, and the evidence table shows each
+row's letter. This answers a common question quickly: a group that also contains neutral
+controls is the endpoint's ordinary response, and a group shared by many different probes
+is one page served to all of them, whether that page is an application error, a
+validation message or a denial. Truncated and missing samples get no group. Only hashes
+are compared; no body content is shown or exported.
 
 ### Control stability
 
@@ -439,13 +452,14 @@ strings are sent as UTF-8 bytes, retaining duplicate keys, escapes and invalid s
 
 Also accepted: a JSON list with `category`, CSV `category,name,value`, and text
 `category|name|value` (or tabs). CSV/text supports the basic fields. Malformed rows
-are ignored and an empty selection is rejected. Similarity suppression is heuristic
+are ignored and an empty selection is rejected. When rows are ignored, or an extra
+import drops inputs as duplicates, a `Note:` line on standard error says how many. Similarity suppression is heuristic
 and can remove meaningful variations from extra imports.
 
 CSV includes row ID, phase, category, name, method, status, result, reason,
 confirmation, elapsed milliseconds, sampled byte count, truncation flag, sample
 SHA-256, baseline status/result, comparison, content-type class, the additive
-`signals` list, the baseline `similarity` ratio and `control_stability`. Response bodies, cookies, payload
+`signals` list, the baseline `similarity` ratio, `control_stability` and `response_group`. Response bodies, cookies, payload
 values and redirect locations are not exported. A hash permits sample correlation;
 it is not a redaction or anonymization guarantee. Keep operator-supplied labels free
 of secrets. Spreadsheet formula prefixes are neutralized.
@@ -466,11 +480,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**109 test cases pass locally on Python 3.13.** The suite includes
+**118 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **45 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **54 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -494,13 +508,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 45 feature cases cover repeated controls and their budget, the stability-adjusted
+The 54 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
-bundled pack data, the `main.py` launcher) the signal reference, and the live dashboard on a real pseudo-terminal, including Ctrl+C
+bundled pack data, the `main.py` launcher) the signal reference, response groups, cache and transport-failure signals, import notes,
+and the live dashboard on a real pseudo-terminal, including Ctrl+C
 restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,

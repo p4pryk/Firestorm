@@ -158,12 +158,13 @@ def markdown_report(config, outcome, changes=None, limit=200):
                 row.get("status"),
                 row.get("result"),
                 row.get("comparison"),
+                row.get("response_group"),
                 "—" if row.get("similarity") is None else f"{row['similarity'] * 100:.0f}%",
                 (row.get("signals") or "").replace(";", ", "),
             )
             for row in notable[:limit]
         ]
-        headers = ("#", "Probe", "Delivery", "HTTP", "Result", "Comparison", "Similarity", "Signals")
+        headers = ("#", "Probe", "Delivery", "HTTP", "Result", "Comparison", "Group", "Similarity", "Signals")
         out += _table(headers, lines)
         if len(notable) > limit:
             out += ["", f"{len(notable) - limit} more notable rows are in the CSV."]
