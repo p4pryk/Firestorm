@@ -9,6 +9,7 @@ from collections import Counter
 from html import escape
 
 from .engine import RESULTS, VERSION
+from .expectations import describe, selector
 from .history import is_notable
 from .rules import SIGNAL_LABELS, signal_label, signal_reference
 
@@ -87,7 +88,7 @@ border-radius:9px;font-size:12px;white-space:nowrap}
 .connection_failed,.tls_error{color:var(--red)}
 .skipped,.vendor_string{color:var(--dim)}
 .reflected,.cache_hit{color:var(--teal)}
-.latency_outlier{color:var(--ember)}
+.latency_outlier,.inconsistent{color:var(--ember)}
 details{margin-top:6px}
 summary{cursor:pointer;color:var(--soft);padding:4px 0}
 footer{margin-top:26px;color:var(--dim);font-size:13px}
@@ -245,6 +246,30 @@ def _changes(changes, limit=200):
     return f"<section><h2>Changes since the previous run</h2>{head}{table}{more}</section>"
 
 
+def _expectations(checks, limit=200):
+    if checks is None:
+        return ""
+    lines = [
+        f'<tr><td class="name">{_e(item["row"].get("name"))}</td>'
+        f'<td class="mono">{_e(item["row"].get("method"))}</td>'
+        f'<td class="soft">{_e(describe(item["rule"]))}</td>'
+        f'<td class="latency_outlier">{_e(item["observed"])}</td></tr>'
+        for item in checks["unmet"][:limit]
+    ]
+    lines += [
+        f'<tr><td class="name">{_e(selector(rule))}</td><td class="dim">—</td>'
+        f'<td class="soft">{_e(describe(rule))}</td><td class="dim">no row to check</td></tr>'
+        for rule in checks["unmatched"][:limit]
+    ]
+    head = (
+        f"<p>Met <b>{checks['met']}</b> · unmet <b>{len(checks['unmet'])}</b> · rules without a matching "
+        f"row <b>{len(checks['unmatched'])}</b>. <span class=\"dim\">An unmet expectation says the response "
+        "differed from what was written, not why.</span></p>"
+    )
+    table = _table(("Probe", "Delivery", "Expected", "Observed"), lines) if lines else ""
+    return f"<section><h2>Expectations</h2>{head}{table}</section>"
+
+
 def html_report(config, outcome, changes=None, ruleset=None):
     """The whole report as one HTML document string."""
     rows = outcome["rows"]
@@ -314,6 +339,7 @@ def html_report(config, outcome, changes=None, ruleset=None):
         f"<section><h2>Coverage matrix · category × delivery</h2>{_matrix(probes)}</section>" if probes else "",
         _groups(rows),
         _changes(changes),
+        _expectations(outcome.get("expectations")),
         f"<section><h2>Notable rows · {len(notable)} of {len(rows)}</h2>{notable_block}</section>",
         f"<section><h2>All rows</h2><details><summary>Show {min(len(rows), ROW_LIMIT)} rows.{cut}</summary>"
         f"{_evidence(rows[:ROW_LIMIT])}</details></section>",

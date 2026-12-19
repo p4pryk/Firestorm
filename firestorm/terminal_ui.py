@@ -23,6 +23,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .engine import VERSION, deliveries
+from .expectations import describe, evaluate, selector
 from .history import diff_runs, is_notable, json_report, markdown_report
 from .html_report import html_report
 from .rules import signal_label, signal_reference
@@ -68,6 +69,7 @@ SIGNAL_STYLE = {
     "content_type_shift": "#a69af8",
     "status_shift": "#a69af8",
     "latency_outlier": "#f29e4c",
+    "inconsistent": "#f29e4c",
     "auth_challenge": "#d1a35f",
     "retry_after": "#d1a35f",
     "vendor_string": "#7b879a",
@@ -520,7 +522,53 @@ def boundary_panel():
     )
 
 
-def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"):
+def expectations_panel(checks, limit=30):
+    """Whether the run matched what the operator wrote down. Never a verdict."""
+    unmet, unmatched = checks["unmet"], checks["unmatched"]
+    head = Text(
+        f"met {checks['met']}   ·   unmet {len(unmet)}   ·   "
+        f"rules without a matching row {len(unmatched)}   ·   rules {checks['rules']}",
+        style="bold #e4e9f0",
+    )
+    table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
+    table.add_column("PROBE", no_wrap=True, overflow="ellipsis", ratio=2)
+    table.add_column("DELIVERY", no_wrap=True)
+    table.add_column("EXPECTED", ratio=3)
+    table.add_column("OBSERVED", ratio=3)
+    for item in unmet[:limit]:
+        row = item["row"]
+        table.add_row(
+            Text(str(row.get("name") or "—")),
+            Text(str(row.get("method") or "—"), style="#aeb7c6"),
+            Text(describe(item["rule"]), style="#aeb7c6"),
+            Text(item["observed"], style="bold " + EMBER),
+        )
+    for rule in unmatched[: max(0, limit - len(unmet))]:
+        table.add_row(
+            Text(selector(rule)),
+            Text("—", style="#55606f"),
+            Text(describe(rule), style="#aeb7c6"),
+            Text("no row to check", style="#7b879a"),
+        )
+    body = [head]
+    shown = len(unmet) + len(unmatched)
+    if shown:
+        body += [Text(""), table]
+    if shown > limit:
+        body.append(Text(f"… {shown - limit} more in the JSON export", style="#7b879a"))
+    body.append(
+        Text("An unmet expectation says the response differed from what you wrote, not why.", style="#7b879a")
+    )
+    return Panel(
+        Group(*body),
+        border_style=EMBER if shown else SURFACE,
+        title="EXPECTATIONS  (your statements, checked against observations)",
+        title_align="left",
+        padding=(1, 2),
+    )
+
+
+def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all", checks=None):
     automatic = table == "auto"
     if automatic:
         table = "all" if len(rows) <= AUTO_TABLE_ROWS else "notable"
@@ -555,6 +603,8 @@ def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"
         console.print(f"[dim]  {hidden} {why} by --table {table}{note}; the CSV has every row.[/]")
     if changes is not None:
         console.print(changes_panel(changes))
+    if checks is not None:
+        console.print(expectations_panel(checks))
     console.print(boundary_panel())
     if csv_path:
         Path(csv_path).write_text(csv_text(rows), encoding="utf-8", newline="")
@@ -742,7 +792,9 @@ def describe_pack(console, name, corpus):
 
 def print_plan(console, config, corpus):
     """Dry run: the exact request order, and where the budget would cut it."""
-    steps = schedule(corpus, config.baseline, config.control_samples, config.only_deliveries)
+    steps = schedule(
+        corpus, config.baseline, config.control_samples, config.only_deliveries, config.repeat
+    )
     table = Table(box=box.SIMPLE_HEAD, expand=True, header_style="bold #93a2b7")
     table.add_column("#", justify="right", no_wrap=True, style="#55606f")
     table.add_column("PHASE", no_wrap=True)
@@ -755,7 +807,10 @@ def print_plan(console, config, corpus):
         control = step["phase"] == "baseline"
         table.add_row(
             str(index),
-            Text("control" if control else "probe", style="#8aa0bd" if control else "#e4e9f0"),
+            Text(
+                "control" if control else "probe" if step["attempt"] == 1 else f"repeat {step['attempt']}",
+                style="#8aa0bd" if control else "#e4e9f0" if step["attempt"] == 1 else "#7b879a",
+            ),
             Text("—" if control else str(step["category"]), style="#aeb7c6"),
             Text("neutral control" if control else str(step["name"]), style="#8aa0bd" if control else ""),
             Text(step["method"], style="#aeb7c6"),
@@ -788,12 +843,15 @@ def run_terminal(
     table="all",
     markdown_path=None,
     html_path=None,
+    expectations=None,
 ):
     # Record only when an SVG was asked for; dashboard frames are never recorded.
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
     total = min(
         config.max_requests,
-        planned_requests(corpus, config.baseline, config.control_samples, config.only_deliveries),
+        planned_requests(
+            corpus, config.baseline, config.control_samples, config.only_deliveries, config.repeat
+        ),
     )
     # A full-screen Live dashboard only when we have a real terminal and are not
     # capturing an SVG (the recorded report must stay the shareable artifact).
@@ -820,7 +878,17 @@ def run_terminal(
         console.print("[dim]Selected inputs or deliveries may remain untested.[/]")
     console.print()
     return _finish(
-        console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
+        console,
+        config,
+        outcome,
+        csv_path,
+        screenshot,
+        previous,
+        json_path,
+        table,
+        markdown_path,
+        html_path,
+        expectations,
     )
 
 
@@ -836,6 +904,7 @@ def render_saved(
     markdown_path=None,
     html_path=None,
     ruleset=None,
+    expectations=None,
 ):
     """Render a saved results CSV again. Nothing is sent."""
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
@@ -853,17 +922,45 @@ def render_saved(
     console.print(Text(f"  SAVED RESULTS   ·   {len(rows)} rows   ·   nothing sent", style="bold #f7b955"))
     console.print()
     return _finish(
-        console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
+        console,
+        config,
+        outcome,
+        csv_path,
+        screenshot,
+        previous,
+        json_path,
+        table,
+        markdown_path,
+        html_path,
+        expectations,
     )
 
 
 def _finish(
-    console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
+    console,
+    config,
+    outcome,
+    csv_path,
+    screenshot,
+    previous,
+    json_path,
+    table,
+    markdown_path,
+    html_path,
+    expectations=None,
 ):
     changes = diff_runs(previous, outcome["rows"]) if previous is not None else None
     outcome["changes"] = changes
+    # Before the report: the CSV it writes carries the expectation column.
+    outcome["expectations"] = checks = evaluate(expectations, outcome["rows"]) if expectations else None
     report(
-        console, outcome["rows"], csv_path, elapsed=outcome["elapsed_seconds"], changes=changes, table=table
+        console,
+        outcome["rows"],
+        csv_path,
+        elapsed=outcome["elapsed_seconds"],
+        changes=changes,
+        table=table,
+        checks=checks,
     )
     if html_path:
         Path(html_path).write_text(html_report(config, outcome, changes, config.rules), encoding="utf-8")

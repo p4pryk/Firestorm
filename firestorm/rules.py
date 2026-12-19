@@ -180,6 +180,7 @@ SIGNAL_LABELS = {
     "content_type_shift": "content-type shift",
     "body_divergence": "divergence",
     "latency_outlier": "latency outlier",
+    "inconsistent": "inconsistent",
     "cache_hit": "served from cache",
     "timeout": "timeout",
     "connection_reset": "connection closed",
@@ -215,6 +216,8 @@ def signal_reference(ruleset=None):
         "body_divergence": f"Body similarity to the control is below {rules.divergence_ratio:.2f} "
         f"(or below the control's own stability minus {STABILITY_MARGIN:.2f}).",
         "latency_outlier": f"At least {floor:g} ms and at least {factor:g}x the control's time.",
+        "inconsistent": "With --repeat: the same delivery did not get the same status and body sample "
+        "every time. Rate limiting, caching, load balancing or a stateful filter can all cause it.",
         "vendor_string": "A vendor name is in the body. Informational only; never a block signal.",
         "cache_hit": "The response has an Age header above zero. A cached copy may not reflect "
         "this request, so its comparison is weaker.",

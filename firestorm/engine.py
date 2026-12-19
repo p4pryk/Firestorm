@@ -44,6 +44,9 @@ FIELDS = (
     "similarity",
     "control_stability",
     "response_group",
+    "attempts",
+    "attempts_agree",
+    "expectation",
 )
 BODY_LIMIT = 65536
 DELIVERY_NAMES = ("GET+Query", "POST+Form", "POST+JSON", "POST+XML", "GET+Cookie", "GET+Header")

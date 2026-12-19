@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.10.0 — Unreleased
+
+- Add `--expect FILE`: check a run (or a saved CSV) against expectations per probe —
+  result, status, comparison, required and forbidden signals. Unmet expectations and rules
+  that matched no row are listed in every report; exit code 4. CSV column `expectation`.
+- Add `--repeat N`: send each probe delivery up to five times. CSV columns `attempts` and
+  `attempts_agree`; a disagreement adds the `inconsistent` signal. Repeats share the budget.
+- The built-in fixture gains a `flaky` path that denies every second identical request.
+
 ## 3.9.0 — Unreleased
 
 - Add `--html PATH`: a self-contained HTML report with summary cards, observation

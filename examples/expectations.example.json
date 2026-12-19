@@ -1,0 +1,9 @@
+{
+  "expectations": [
+    {"probe": "normal_response", "result": "no_block_signal", "status": 200, "note": "the neutral page is served"},
+    {"probe": "body_denial_signal", "signals": ["denial_phrase"]},
+    {"probe": "custom_status_signal", "result": "block_signal", "status": 418},
+    {"probe": "unfollowed_redirect", "result": "redirect", "not_signals": ["denial_phrase"]},
+    {"probe": "vendor_name_only", "delivery": "GET+Query", "result": ["no_block_signal"]}
+  ]
+}

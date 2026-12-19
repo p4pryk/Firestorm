@@ -24,6 +24,7 @@ class ScanConfig:
     control_samples: int = 1
     rules: object = None
     only_deliveries: object = None
+    repeat: int = 1
 
 
 def neutral_fields(fields):
@@ -104,7 +105,16 @@ def selected_deliveries(category, payload, only=None):
     return [attempt for attempt in attempts if attempt[0] in only], bool(attempts)
 
 
-def schedule(corpus, baseline=True, control_samples=1, only=None):
+def same_response(first, other):
+    """Two attempts agree on status and, when both samples are complete, on content."""
+    if first.get("status") is None or first.get("status") != other.get("status"):
+        return False
+    if first.get("body_truncated") or other.get("body_truncated"):
+        return True
+    return first.get("sample_sha256") == other.get("sample_sha256")
+
+
+def schedule(corpus, baseline=True, control_samples=1, only=None, repeat=1):
     """The exact request order a run would use, without sending anything."""
     steps, controls = [], set()
     for category, payloads in corpus.items():
@@ -115,14 +125,13 @@ def schedule(corpus, baseline=True, control_samples=1, only=None):
                     controls.add(key)
                     control = {"phase": "baseline", "category": "baseline", "name": "neutral_control"}
                     steps.extend({**control, "method": method} for _ in range(control_samples))
-                steps.append(
-                    {"phase": "probe", "category": category, "name": payload.get("name"), "method": method}
-                )
+                probe = {"phase": "probe", "category": category, "name": payload.get("name"), "method": method}
+                steps.extend({**probe, "attempt": attempt} for attempt in range(1, repeat + 1))
     return steps
 
 
-def planned_requests(corpus, baseline=True, control_samples=1, only=None):
-    return len(schedule(corpus, baseline, control_samples, only))
+def planned_requests(corpus, baseline=True, control_samples=1, only=None, repeat=1):
+    return len(schedule(corpus, baseline, control_samples, only, repeat))
 
 
 def run_scan(config, corpus, on_row=None, cancel=None):
@@ -199,6 +208,24 @@ def run_scan(config, corpus, on_row=None, cancel=None):
                         merged = tuple(row.get("_signals") or ()) + extra
                         row["_signals"] = merged
                         row["signals"] = ";".join(signal.code for signal in merged)
+                    if config.repeat > 1 and row.get("status") is not None:
+                        # The first attempt is the row; later ones only measure agreement.
+                        attempts = agree = 1
+                        while attempts < config.repeat and not done():
+                            again = client.observe(
+                                config.url, category, payload, method, kwargs, config.block_status
+                            )
+                            if again.get("result") == "skipped":
+                                break
+                            attempts += 1
+                            agree += same_response(row, again)
+                        row.update(attempts=attempts, attempts_agree=agree)
+                        if agree < attempts:
+                            signal = rules.Signal(
+                                "inconsistent", rules.SIGNAL_LABELS["inconsistent"], f"{agree}/{attempts} agree"
+                            )
+                            row["_signals"] = tuple(row.get("_signals") or ()) + (signal,)
+                            row["signals"] = ";".join(item.code for item in row["_signals"])
                     record(row)
             if done():
                 break
@@ -212,9 +239,13 @@ def run_scan(config, corpus, on_row=None, cancel=None):
             for key in [key for key in row if key.startswith("_")]:
                 del row[key]
         assign_response_groups(rows)
-    planned = schedule(corpus, config.baseline, config.control_samples, config.only_deliveries)
+    planned = schedule(
+        corpus, config.baseline, config.control_samples, config.only_deliveries, config.repeat
+    )
     expected = sum(step["phase"] == "probe" for step in planned)
-    observed = sum(row["phase"] == "probe" and row["method"] != "UNSUPPORTED" for row in rows)
+    observed = sum(
+        (row.get("attempts") or 1) for row in rows if row["phase"] == "probe" and row["method"] != "UNSUPPORTED"
+    )
     reason = (
         "cancelled"
         if cancel.is_set()

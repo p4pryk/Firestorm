@@ -17,6 +17,7 @@ from pathlib import Path
 import main
 from firestorm import rules
 from firestorm.engine import transport_signal
+from firestorm.expectations import evaluate, has_unmet, load_expectations
 from firestorm.history import diff_runs, is_notable, json_report, load_previous, markdown_report
 from firestorm.html_report import html_report
 from firestorm.runner import (
@@ -681,6 +682,139 @@ class ReviewRegressionTests(FixtureCase):
         changes = diff_runs(previous, second)
         self.assertEqual((changes["changed"], changes["added"], changes["removed"]), ([], [], []))
         self.assertEqual(changes["controls_unpaired"], 3)
+
+
+class ExpectationTests(FixtureCase):
+    def write(self, directory, data, name="expect.json"):
+        path = Path(directory) / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return str(path)
+
+    def test_met_unmet_and_unmatched_rules(self):
+        rows = run_scan(ScanConfig(self.url + "deny", interval=0), CORPUS)["rows"]
+        with tempfile.TemporaryDirectory() as directory:
+            data = [
+                {"probe": "mark*", "status": [403], "signals": ["auth_challenge"]},
+                {"probe": "marker", "delivery": "get+query", "result": "block_signal", "not_signals": "auth_challenge"},
+                {"probe": "absent_*", "result": "skipped"},
+                {"probe": "*", "category": "other", "status": 200},
+            ]
+            checks = evaluate(load_expectations(self.write(directory, data)), rows)
+        self.assertEqual((checks["rules"], checks["met"], len(checks["unmet"])), (4, 3, 1))
+        self.assertEqual([rule["index"] for rule in checks["unmatched"]], [3, 4])
+        self.assertEqual(checks["unmet"][0]["observed"], "result ambiguous; has auth_challenge")
+        marks = {row["method"]: row["expectation"] for row in rows if row["phase"] == "probe"}
+        self.assertEqual(marks, {"GET+Query": "unmet", "POST+Form": "met", "POST+JSON": "met"})
+        self.assertTrue(all(row["expectation"] is None for row in rows if row["phase"] == "baseline"))
+        self.assertTrue(has_unmet(checks))
+        self.assertFalse(has_unmet(None))
+
+    def test_invalid_expectation_files_are_rejected(self):
+        bad = (
+            {},
+            [],
+            [{"probe": "x"}],
+            [{"result": "block_signal"}],
+            [{"probe": "x", "result": "blocked"}],
+            [{"probe": "x", "status": "403"}],
+            [{"probe": "x", "status": True}],
+            [{"probe": "x", "status": 99}],
+            [{"probe": "x", "signals": ["bad code!"]}],
+            [{"probe": "x", "delivery": "PUT", "status": 200}],
+            [{"probe": "x", "status": 200, "extra": 1}],
+            [{"probe": "x", "comparison": "control"}],
+            [{"probe": "x", "result": []}],
+            ["text"],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for data in bad:
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    load_expectations(self.write(directory, data))
+
+    def test_cli_exit_codes_and_exports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            met = self.write(directory, {"expectations": [{"probe": "*", "status": 403, "note": "lab denies"}]})
+            base = ["--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--plain", "--no-csv"]
+            code, out, _ = self.cli(*base, "--expect", met, "--table", "none")
+            self.assertEqual(code, 0)
+            self.assertIn("met 8   ·   unmet 0", out)
+            unmet = self.write(directory, [{"probe": "cookie_*", "status": 200}, {"probe": "nothing", "status": 200}], "u.json")
+            saved, report_json = Path(directory) / "r.csv", Path(directory) / "r.json"
+            args = ["--expect", unmet, "--json", str(report_json), "--markdown", str(Path(directory) / "r.md")]
+            code, out, _ = self.cli(*base[:-1], "--csv", str(saved), *args, "--html", str(Path(directory) / "r.html"))
+            self.assertEqual(code, 4)
+            self.assertIn("no row to check", out)
+            data = json.loads(report_json.read_text(encoding="utf-8"))["expectations"]
+            self.assertEqual((data["met"], len(data["unmet"]), len(data["unmatched"])), (0, 1, 1))
+            self.assertEqual(data["unmet"][0]["observed"], "HTTP 403")
+            self.assertIn("## Expectations", (Path(directory) / "r.md").read_text(encoding="utf-8"))
+            self.assertIn("<h2>Expectations</h2>", (Path(directory) / "r.html").read_text(encoding="utf-8"))
+            marks = [row["expectation"] for row in csv.DictReader(io.StringIO(saved.read_text(encoding="utf-8")))]
+            self.assertEqual(marks.count("unmet"), 1)
+            # The same check works later, on the saved file, without sending anything.
+            hits = len(self.server.hits)
+            self.assertEqual(self.cli("--from-csv", str(saved), "--expect", unmet, "--plain")[0], 4)
+            self.assertEqual(self.cli("--from-csv", str(saved), "--expect", met, "--plain")[0], 0)
+            self.assertEqual(len(self.server.hits), hits)
+
+    def test_bad_expectations_stop_before_any_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write(directory, [{"probe": "x"}])
+            hits = len(self.server.hits)
+            code, _, err = self.cli("--url", self.url, "--expect", path, "--plain", "--no-csv")
+        self.assertEqual(code, 2)
+        self.assertIn("expectations: entry 1", err)
+        self.assertEqual(len(self.server.hits), hits)
+
+    def test_shipped_example_is_met_by_the_demo(self):
+        code, out, _ = self.cli("--demo", "--plain", "--table", "none", "--expect", "examples/expectations.example.json")
+        self.assertEqual(code, 1)  # the demo pack ends on HTTP 429 by design
+        self.assertIn("unmet 0   ·   rules without a matching row 0", out)
+
+
+class RepeatTests(FixtureCase):
+    def test_repeat_counts_agreement_and_spends_budget(self):
+        result = run_scan(ScanConfig(self.url, interval=0, repeat=3), CORPUS)
+        probes = [row for row in result["rows"] if row["phase"] == "probe"]
+        self.assertEqual({(row["attempts"], row["attempts_agree"]) for row in probes}, {(3, 3)})
+        self.assertTrue(all("inconsistent" not in (row["signals"] or "") for row in probes))
+        self.assertEqual(result["requests"], 3 + 3 * 3)
+        self.assertEqual((result["planned"], result["stop_reason"]), (12, "completed"))
+        self.assertEqual(len(result["rows"]), 6)
+        self.assertTrue(all(row["attempts"] is None for row in result["rows"] if row["phase"] == "baseline"))
+
+    def test_disagreeing_attempts_raise_the_inconsistent_signal(self):
+        result = run_scan(ScanConfig(self.url + "flaky", interval=0, repeat=3), CORPUS)
+        probes = [row for row in result["rows"] if row["phase"] == "probe"]
+        self.assertTrue(probes)
+        for row in probes:
+            self.assertEqual(row["attempts"], 3)
+            self.assertLess(row["attempts_agree"], 3)
+            self.assertIn("inconsistent", row["signals"].split(";"))
+            self.assertTrue(is_notable(row))
+
+    def test_repeats_stop_at_the_budget_and_plan_matches(self):
+        config = ScanConfig(self.url, interval=0, repeat=3, max_requests=5)
+        result = run_scan(config, CORPUS)
+        probes = [row for row in result["rows"] if row["phase"] == "probe"]
+        self.assertEqual((result["requests"], result["stop_reason"]), (5, "budget_reached"))
+        self.assertEqual([row["attempts"] for row in probes], [3])
+        steps = schedule(CORPUS, repeat=3)
+        self.assertEqual([step.get("attempt") for step in steps[:4]], [None, 1, 2, 3])
+        self.assertEqual(planned_requests(CORPUS, repeat=3), 12)
+
+    def test_repeat_option_is_validated_and_shown_in_the_plan(self):
+        self.assertEqual(self.cli("--url", self.url, "--repeat", "6")[0], 2)
+        hits = len(self.server.hits)
+        code, out, _ = self.cli("--url", self.url, "--pack", "reflection", "--repeat", "2", "--dry-run", "--plain")
+        self.assertEqual(code, 0)
+        self.assertIn("repeat 2", out)
+        self.assertEqual(len(self.server.hits), hits)
+
+    def test_without_repeat_the_new_columns_stay_empty(self):
+        rows = run_scan(ScanConfig(self.url, interval=0), CORPUS)["rows"]
+        self.assertTrue(all(row["attempts"] is None and row["attempts_agree"] is None for row in rows))
+        self.assertTrue(csv_text(rows).splitlines()[0].endswith("response_group,attempts,attempts_agree,expectation"))
 
 
 class HtmlAndOfflineTests(FixtureCase):

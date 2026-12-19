@@ -256,6 +256,7 @@ phrase lists live in that one small, auditable file.
 | `watch_<name>` | A phrase you listed under `watch_phrases.<name>` in a rules file is in the sampled body. Informational; it never changes a result. |
 | `content_type_shift` | The response content-type family differs from the neutral control's (e.g. `html → json`). |
 | `body_divergence` | The sampled body is below a `0.90` similarity ratio against the neutral control. Dynamic content, reflection and validation all cause divergence. |
+| `inconsistent` | With `--repeat`: the same delivery did not get the same status and body sample every time. Rate limiting, caching, load balancing or a stateful filter can all cause it. |
 | `latency_outlier` | A delivery ≥ 300 ms that is ≥ 3× its control's time. Timing, not attribution. |
 | `vendor_string` | A vendor name appears in the body. **Informational only — explicitly not a block signal.** |
 | `cache_hit` | The response has an `Age` header above zero. A cached copy may not reflect this request, so its comparison is weaker. |
@@ -325,6 +326,12 @@ are compared; no body content is shown or exported.
 
 ### Control stability
 
+`--repeat N` (1–5, default 1) sends each probe delivery N times. The first response is
+the row; the others only measure agreement. The CSV columns `attempts` and
+`attempts_agree` record how many were sent and how many had the same status and body
+sample as the first, and a disagreement adds the `inconsistent` signal. Every repeat
+counts against `--max-requests`, and `--dry-run` shows them.
+
 One control does not measure stability over time. `--control-samples N` (1–5, default 1)
 sends each neutral control N times and records how similar those samples are to each
 other as `control_stability`. That figure is the page's own noise floor:
@@ -388,6 +395,37 @@ python main.py --url http://127.0.0.1:8765/marker --pack reflection --table none
   --csv baseline.csv --compare baseline.csv --fail-on-change --markdown report.md
 ```
 
+## Check expectations
+
+`--expect FILE` checks the run against statements you wrote down about your lab, for
+example after changing a filter rule. Each entry selects probe rows and says what you
+expect to observe; see
+[examples/expectations.example.json](examples/expectations.example.json).
+
+```json
+{"expectations": [
+  {"probe": "inert_markup_*", "status": 403, "signals": ["auth_challenge"]},
+  {"probe": "cookie_marker", "delivery": "GET+Cookie", "result": ["no_block_signal", "ambiguous"]}
+]}
+```
+
+| Key | Meaning |
+|---|---|
+| `probe` | Required. Input name or glob |
+| `category`, `delivery` | Optional. Category glob and one delivery such as `GET+Query` |
+| `result`, `status`, `comparison` | One value or a list; the row must have one of them |
+| `signals`, `not_signals` | Signal codes that must all be present, or must all be absent |
+| `note` | Optional text for your own reference |
+
+The report lists the rows that did not match and the rules that matched no row at all,
+which is different from being met. The CSV column `expectation` holds `met` or `unmet`.
+The command exits **4** when anything is unmet or unmatched; exit 1 takes precedence and
+exit 4 comes before `--fail-on-change`'s 3. It also works on a saved run:
+`--from-csv run.csv --expect expectations.json`.
+
+An expectation is your statement. A met one confirms neither a WAF block nor that the
+application is safe, and an unmet one says the response differed, not why.
+
 ## Profiles
 
 `--profile FILE` reads option defaults from a JSON object, so a team can share one lab
@@ -445,6 +483,8 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--timeout` | Positive connect/read timeout, default 5 seconds |
 | `--block-status` | Optional comma-separated status signals, never confirmations |
 | `--no-baseline` | Explicitly disable controls and comparison |
+| `--repeat` | Send each probe delivery 1–5 times and record whether the responses agree; default 1 |
+| `--expect` | JSON file of expected observations per probe; exit 4 when one is unmet |
 | `--control-samples` | Send each neutral control 1–5 times and record its stability; default 1 |
 | `--rules` | JSON file with extra denial phrases and signal thresholds |
 | `--compare` | Earlier Firestorm CSV; report what changed since that run |
@@ -513,7 +553,8 @@ of secrets. Spreadsheet formula prefixes are neutralized.
 A budget can stop midway through an input's deliveries. Unvisited inputs are not
 invented as observations. Exit 0 means no recorded transport/server error or 429,
 **not a security pass**; 1 means one of those conditions, 2 invalid input/output,
-3 a change found by `--compare --fail-on-change`, and 130 interruption.
+3 a change found by `--compare --fail-on-change`, 4 an unmet expectation from `--expect`,
+and 130 interruption.
 
 ## Development and validation
 

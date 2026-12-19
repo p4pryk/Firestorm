@@ -11,6 +11,7 @@ import math
 from collections import Counter
 
 from .engine import FIELDS, RESULTS, VERSION
+from .expectations import describe, selector
 from .runner import csv_safe
 
 COMPARED = ("status", "result", "comparison", "signals")
@@ -59,7 +60,7 @@ def _read_previous(path):
     return rows
 
 
-_INTEGERS = ("id", "status", "body_bytes_sampled", "baseline_status")
+_INTEGERS = ("id", "status", "body_bytes_sampled", "baseline_status", "attempts", "attempts_agree")
 _FLOATS = ("elapsed_ms", "similarity", "control_stability")
 
 
@@ -209,6 +210,23 @@ def markdown_report(config, outcome, changes=None, limit=200):
         lines += [(row.get("name"), row.get("method"), "missing from this run") for row in changes["removed"]]
         if lines:
             out += [*_table(("Probe", "Delivery", "Change"), lines[:limit]), ""]
+    checks = outcome.get("expectations")
+    if checks is not None:
+        out += [
+            "## Expectations",
+            "",
+            f"Met {checks['met']}, unmet {len(checks['unmet'])}, rules without a matching row "
+            f"{len(checks['unmatched'])}. An unmet expectation says the response differed from what "
+            "was written, not why.",
+            "",
+        ]
+        lines = [
+            (item["row"].get("name"), item["row"].get("method"), describe(item["rule"]), item["observed"])
+            for item in checks["unmet"]
+        ]
+        lines += [(selector(rule), None, describe(rule), "no row to check") for rule in checks["unmatched"]]
+        if lines:
+            out += [*_table(("Probe", "Delivery", "Expected", "Observed"), lines[:limit]), ""]
     out += ["## Notable rows", ""]
     if notable:
         lines = [
@@ -270,5 +288,25 @@ def json_report(config, outcome, changes=None):
             ],
             "added": [{key: row.get(key) for key in identity} for row in changes["added"]],
             "removed": [{key: row.get(key) for key in identity} for row in changes["removed"]],
+        }
+    checks = outcome.get("expectations")
+    if checks is not None:
+        identity = ("category", "name", "method")
+        report["expectations"] = {
+            "rules": checks["rules"],
+            "met": checks["met"],
+            "unmet": [
+                {
+                    **{key: item["row"].get(key) for key in identity},
+                    "rule": item["rule"]["index"],
+                    "expected": describe(item["rule"]),
+                    "observed": item["observed"],
+                }
+                for item in checks["unmet"]
+            ],
+            "unmatched": [
+                {"rule": rule["index"], "selector": selector(rule), "expected": describe(rule)}
+                for rule in checks["unmatched"]
+            ],
         }
     return json.dumps(report, indent=2, ensure_ascii=False) + "\n"

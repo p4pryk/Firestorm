@@ -57,6 +57,12 @@ class Handler(BaseHTTPRequestHandler):
         if case == "slow":
             time.sleep(0.15)
         status, body = cases.get(case, (200, "Fixture response; no input executed"))
+        if case == "flaky":
+            # Every second request for the same input is denied, to exercise --repeat.
+            with self.server.lock:
+                self.server.seen[(self.command, value)] = seen = self.server.seen.get((self.command, value), 0) + 1
+            if seen % 2 == 0:
+                status, body = 403, "Access denied"
         research_case = case in {"json-parser", "xml-parser", "parameters", "research"}
         if research_case:
             self.server.captures.append(
@@ -115,6 +121,8 @@ def fixture(port=0):
     server.daemon_threads = True
     server.hits = []
     server.captures = []
+    server.seen = {}
+    server.lock = threading.Lock()
     server.redirect_to = "http://127.0.0.1:1/outside"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

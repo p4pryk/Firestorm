@@ -17,6 +17,7 @@ from .engine import ProbeClient as ProbeClient
 from .engine import detect_blocked as detect_blocked
 from .engine import send_payload as send_payload
 from .engine import validate_target as validate_target
+from .expectations import has_unmet, load_expectations
 from .fixture import fixture
 from .history import has_changes, load_previous, load_results
 from .packs import PACKS, load_pack
@@ -151,7 +152,16 @@ def parse_args(argv):
         default=1,
         help="Send each neutral control 1-5 times to measure its own stability",
     )
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help="Send each probe delivery 1-5 times and record whether the responses agree",
+    )
     parser.add_argument("--rules", help="JSON file with extra denial phrases and signal thresholds")
+    parser.add_argument(
+        "--expect", help="JSON file of expected observations per probe; exit 4 when one is unmet"
+    )
     parser.add_argument("--compare", help="Earlier Firestorm CSV; report what changed since that run")
     parser.add_argument("--json", help="Also write a machine-readable JSON report to this path")
     parser.add_argument(
@@ -220,9 +230,10 @@ def parse_args(argv):
             or args.interval < 0
             or args.max_requests <= 0
             or not 1 <= args.control_samples <= 5
+            or not 1 <= args.repeat <= 5
         ):
             raise ValueError(
-                "timeout/budget must be positive, interval nonnegative and control samples 1-5; "
+                "timeout/budget must be positive, interval nonnegative, control samples and repeat 1-5; "
                 "values must be finite"
             )
         args.block_status = (
@@ -298,11 +309,12 @@ def run(args):
                 markdown_path=args.markdown,
                 html_path=args.html,
                 ruleset=load_ruleset(args.rules) if args.rules else None,
+                expectations=load_expectations(args.expect) if args.expect else None,
             )
         except (OSError, ValueError) as exc:
             print(f"Input/output error: {exc}", file=sys.stderr)
             return 2
-        return 3 if args.fail_on_change and has_changes(outcome["changes"]) else 0
+        return _checks_code(args, outcome)
     try:
         notes = []
         if args.payloads_only:
@@ -349,6 +361,7 @@ def run(args):
             control_samples=args.control_samples,
             rules=load_ruleset(args.rules) if args.rules else None,
             only_deliveries=args.delivery,
+            repeat=args.repeat,
         )
         if args.dry_run:
             console = Console(color_system=None if args.plain else "auto", highlight=False)
@@ -357,6 +370,7 @@ def run(args):
             return 0
         # Read the earlier run first: --compare and --csv may name the same file.
         previous = load_previous(args.compare) if args.compare else None
+        expectations = load_expectations(args.expect) if args.expect else None
         outcome = run_terminal(
             config,
             corpus,
@@ -368,6 +382,7 @@ def run(args):
             table=args.table,
             markdown_path=args.markdown,
             html_path=args.html,
+            expectations=expectations,
         )
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)
@@ -381,6 +396,13 @@ def run(args):
         row["result"] in {"transport_error", "server_error"} for row in outcome["rows"]
     ):
         return 1
+    return _checks_code(args, outcome)
+
+
+def _checks_code(args, outcome):
+    """Exit 4 for an unmet expectation, then 3 for a change, else 0."""
+    if has_unmet(outcome.get("expectations")):
+        return 4
     return 3 if args.fail_on_change and has_changes(outcome["changes"]) else 0
 
 
