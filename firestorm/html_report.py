@@ -224,6 +224,11 @@ def _filtered_evidence(rows):
     )
 
 
+def _ms(value):
+    """Milliseconds without scientific notation."""
+    return f"{value:.0f}" if value >= 100 or float(value).is_integer() else f"{value:.1f}"
+
+
 def _latency(probes, width=150):
     """Per-probe response time as an inline chart, scaled from zero."""
     timed = [(row["elapsed_ms"], row.get("result")) for row in probes if isinstance(row.get("elapsed_ms"), (int, float))]
@@ -246,11 +251,11 @@ def _latency(probes, width=150):
         ("P95", values[min(len(values) - 1, int(len(values) * 0.95))]),
         ("MAX", values[-1]),
     )
-    cells = "".join(f"<div><span>{label}</span><b>{value:g} ms</b></div>" for label, value in stats)
+    cells = "".join(f"<div><span>{label}</span><b>{_ms(value)} ms</b></div>" for label, value in stats)
     return (
         f'<section><h2>Latency · per probe, in request order</h2><div class="stats">{cells}</div>'
         f'<svg class="chart" viewBox="0 0 600 80" preserveAspectRatio="none" role="img" '
-        f'aria-label="Response time of {len(timed)} probe rows, from {values[0]:g} to {values[-1]:g} ms">'
+        f'aria-label="Response time per probe row ({len(timed)}), from {_ms(values[0])} to {_ms(values[-1])} ms">'
         f"{rects}</svg></section>"
     )
 

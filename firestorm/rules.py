@@ -113,6 +113,14 @@ def _watch(data):
     return tuple(watch)
 
 
+def load_json(handle, what):
+    """Parse an operator-supplied JSON file; absurd nesting is an input error, not a crash."""
+    try:
+        return json.load(handle)
+    except RecursionError as exc:
+        raise ValueError(f"{what}: JSON is nested too deeply") from exc
+
+
 def _number(data, key, default, low, high):
     value = data.get(key, default)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -129,7 +137,7 @@ def load_ruleset(path):
     true. A phrase is still only a signal: it never confirms a block.
     """
     with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
+        data = load_json(handle, "rules")
     if not isinstance(data, dict):
         raise ValueError("rules: expected a JSON object")
     unknown = set(data) - _RULE_KEYS
@@ -181,6 +189,7 @@ SIGNAL_LABELS = {
     "body_divergence": "divergence",
     "latency_outlier": "latency outlier",
     "inconsistent": "inconsistent",
+    "attempt_error": "repeat failed",
     "cache_hit": "served from cache",
     "timeout": "timeout",
     "connection_reset": "connection closed",
@@ -218,6 +227,8 @@ def signal_reference(ruleset=None):
         "latency_outlier": f"At least {floor:g} ms and at least {factor:g}x the control's time.",
         "inconsistent": "With --repeat: the same delivery did not get the same status and body sample "
         "every time. Rate limiting, caching, load balancing or a stateful filter can all cause it.",
+        "attempt_error": "With --repeat: a later attempt ended in a transport error, a server error or "
+        "a 429 although the first did not. The run exits 1, as for any such error.",
         "vendor_string": "A vendor name is in the body. Informational only; never a block signal.",
         "cache_hit": "The response has an Age header above zero. A cached copy may not reflect "
         "this request, so its comparison is weaker.",

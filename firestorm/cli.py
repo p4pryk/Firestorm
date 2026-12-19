@@ -4,6 +4,7 @@ import argparse
 import fnmatch
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from .history import has_changes, load_previous, load_results
 from .packs import PACKS, load_pack
 from .payload_io import _audit_payloads, _load_extra_payloads_file, _merge_extra_payloads
 from .payloads import PAYLOADS
-from .rules import load_ruleset
+from .rules import load_json, load_ruleset
 from .runner import ScanConfig
 from .terminal_ui import (
     ReportOptions,
@@ -70,7 +71,7 @@ def profile_arguments(parser, argv):
     if not path:
         return []
     with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
+        data = load_json(handle, "profile")
     if not isinstance(data, dict):
         raise ValueError("profile: expected a JSON object of option names")
     flags = {action.dest: action for action in parser._actions if action.option_strings}
@@ -146,8 +147,17 @@ def completion_script(parser, shell):
 complete -o filenames -F _firestorm firestorm
 """
     if shell == "zsh":
+        # Meant to be sourced after compinit: source <(firestorm --completion zsh)
         return "autoload -U +X bashcompinit && bashcompinit\n" + script
     return script
+
+
+def _refuse_overwrite(parser, inputs, *outputs):
+    """A report must not replace a file the same command reads."""
+    sources = {os.path.realpath(path) for path in inputs}
+    for path in outputs:
+        if path and os.path.realpath(path) in sources:
+            parser.error(f"{path} is read by this command; choose another output path")
 
 
 def parse_args(argv):
@@ -248,18 +258,25 @@ def parse_args(argv):
     if args.completion:
         print(completion_script(parser, args.completion), end="")
         raise SystemExit(0)
-    if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
-        return args
     if args.trend:
-        others = ("url", "host", "allow_remote", "demo", "dry_run", "from_csv", "compare", "expect", "html")
-        others += ("explain",)
-        others += ("markdown", "junit", "payloads_only", "extra_payloads")
-        if any(getattr(args, name) for name in others):
+        allowed = {"trend", "json", "save_terminal", "fail_on_change", "plain", "profile", "help", "version"}
+        others = [
+            action.option_strings[0]
+            for action in parser._actions
+            if action.option_strings
+            and action.dest not in allowed
+            and getattr(args, action.dest, None) != parser.get_default(action.dest)
+        ]
+        if others:
             parser.error(
-                "--trend only reads saved CSVs; it accepts --json, --save-terminal, --fail-on-change and --plain"
+                "--trend only reads saved CSVs; it accepts --json, --save-terminal, --fail-on-change and "
+                "--plain, not " + ", ".join(others)
             )
         if not 2 <= len(args.trend) <= MAX_RUNS:
-            parser.error(f"--trend needs between 2 and {MAX_RUNS} results CSVs")
+            parser.error(f"--trend needs between 2 and {MAX_RUNS} results CSVs after one --trend")
+        _refuse_overwrite(parser, args.trend, args.json, args.save_terminal)
+        return args
+    if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
         return args
     if args.from_csv:
         sending = ("url", "host", "allow_remote", "demo", "dry_run", "payloads_only", "extra_payloads")
@@ -276,6 +293,8 @@ def parse_args(argv):
             parser.error("--fail-on-change needs --compare")
         if not any(item == "--csv" or item.startswith("--csv=") for item in argv):
             args.no_csv = True
+        inputs = [path for path in (args.from_csv, args.compare, args.expect, args.rules) if path]
+        _refuse_overwrite(parser, inputs, args.json, args.html, args.markdown, args.junit, args.save_terminal)
         return args
     if args.demo:
         if args.url or args.host or args.allow_remote:
@@ -459,14 +478,15 @@ def run(args):
             repeat=args.repeat,
             max_time=args.max_time,
         )
+        # Read the earlier run first: --compare and --csv may name the same file. Both files
+        # are read before a dry run too, so a plan that passes is a run that can start.
+        previous = load_previous(args.compare) if args.compare else None
+        expectations = load_expectations(args.expect) if args.expect else None
         if args.dry_run:
             console = Console(color_system=None if args.plain else "auto", highlight=False)
             if not print_plan(console, config, corpus):
                 raise ValueError("no delivery matches the selection")
             return 0
-        # Read the earlier run first: --compare and --csv may name the same file.
-        previous = load_previous(args.compare) if args.compare else None
-        expectations = load_expectations(args.expect) if args.expect else None
         outcome = run_terminal(config, corpus, _report_options(args, previous, expectations))
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)
@@ -477,7 +497,9 @@ def run(args):
     if outcome["stop_reason"] == "cancelled":
         return 130
     if outcome["stop_reason"] == "rate_limited" or any(
-        row["result"] in {"transport_error", "server_error"} for row in outcome["rows"]
+        row["result"] in {"transport_error", "server_error"}
+        or "attempt_error" in (row.get("signals") or "").split(";")
+        for row in outcome["rows"]
     ):
         return 1
     return _checks_code(args, outcome)

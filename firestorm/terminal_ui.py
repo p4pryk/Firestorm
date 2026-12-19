@@ -854,8 +854,8 @@ def print_trend(console, trend, limit=40):
     print_banner(console)
     console.print(
         Text(
-            f"  TREND   ·   {len(runs)} saved runs   ·   {len(trend['flips'])} deliveries changed   ·   "
-            f"{trend['stable']} stayed the same   ·   nothing sent",
+            f"  TREND   ·   {len(runs)} saved runs   ·   deliveries that changed: {len(trend['flips'])}   ·   "
+            f"stayed the same: {trend['stable']}   ·   nothing sent",
             style="bold #f7b955",
         )
     )

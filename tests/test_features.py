@@ -847,7 +847,7 @@ class TrendTests(FixtureCase):
             same = self.cli("--trend", paths[0], paths[0], "--plain", "--fail-on-change")
         self.assertEqual((code, err, gate, same[0]), (0, "", 3, 0))
         self.assertEqual(len(self.server.hits), hits)
-        self.assertIn("3 saved runs   ·   8 deliveries changed   ·   0 stayed the same", out)
+        self.assertIn("deliveries that changed: 8", out)
         self.assertIn("⚑403", out)
         self.assertIn("?403", out)
         self.assertIn("Every delivery kept its status and result", same[1])
@@ -891,7 +891,7 @@ class HeadlineAndQuietTests(FixtureCase):
         self.assertEqual(
             headline(rows),
             "1 of 2 compared probe rows got a different response than their neutral control; "
-            "1 carries a block signal; 1 ended in an error or rate limit. "
+            "1 could not be compared; 1 carries a block signal; 1 ended in an error or rate limit. "
             "These are observations; nothing is confirmed.",
         )
         self.assertIn("could not be compared", headline([{**row, "comparison": "baseline_inconclusive"}]))
@@ -1210,7 +1210,7 @@ class JUnitTests(FixtureCase):
             expect.write_text(json.dumps([
                 {"probe": "*", "status": 403},
                 {"probe": "cookie_*", "result": "block_signal"},
-                {"probe": "<absent>\x1b", "status": 200},
+                {"probe": "<absent>", "status": 200},
             ]), encoding="utf-8")
             base = ["--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--plain", "--table", "none"]
             self.cli(*base, "--csv", str(before), "--block-status", "403")
@@ -1238,6 +1238,198 @@ class JUnitTests(FixtureCase):
         text = junit_report(config, run_scan(config, CORPUS))
         self.assertIn('errors="1"', text)
         self.assertIn("server_error", text)
+
+
+class ThirdReviewTests(FixtureCase):
+    """Defects found by an independent review of 3.10.0."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        seen = {}
+
+        class Second(BaseHTTPRequestHandler):
+            """Answers 200 first and an error on every later identical request."""
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                seen[self.path] = seen.get(self.path, 0) + 1
+                if seen[self.path] > 1 and self.path.startswith("/close"):
+                    self.connection.close()
+                    return
+                status = 503 if seen[self.path] > 1 else 200
+                self.send_response(status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        cls.flaky = ThreadingHTTPServer(("127.0.0.1", 0), Second)
+        cls.flaky.daemon_threads = True
+        cls.flaky_thread = threading.Thread(target=cls.flaky.serve_forever, daemon=True)
+        cls.flaky_thread.start()
+        cls.flaky_url = f"http://127.0.0.1:{cls.flaky.server_port}/"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.flaky.shutdown()
+        cls.flaky.server_close()
+        cls.flaky_thread.join()
+        super().tearDownClass()
+
+    def write(self, directory, data, name="e.json"):
+        path = Path(directory) / name
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        return str(path)
+
+    def test_error_on_a_later_attempt_is_recorded_and_fails_the_run(self):
+        for path in ("error-later", "close-later"):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
+                report_xml = Path(directory) / "j.xml"
+                code, _, _ = self.cli("--url", self.flaky_url + path, "--payloads-only",
+                                      self.write(directory, {"lab": [{"name": "m", "value": "firestorm-m"}]}, "p.json"),
+                                      "--delivery", "GET+Query", "--no-baseline", "--repeat", "2", "--interval", "0",
+                                      "--plain", "--quiet", "--no-csv", "--junit", str(report_xml))
+                self.assertEqual(code, 1)
+                self.assertIn('errors="1"', report_xml.read_text(encoding="utf-8"))
+        config = ScanConfig(self.flaky_url + "error-row", interval=0, repeat=2, baseline=False, only_deliveries={"GET+Query"})
+        row = run_scan(config, CORPUS)["rows"][0]
+        self.assertEqual((row["status"], row["attempts"], row["attempts_agree"]), (200, 2, 1))
+        self.assertEqual(row["signals"].split(";"), ["inconsistent", "attempt_error"])
+
+    def test_interrupt_during_repeats_keeps_the_first_observation(self):
+        calls = []
+
+        def interrupt(row, _):
+            calls.append(row)
+
+        from firestorm import runner
+
+        original = runner.ProbeClient.observe
+
+        def observe(client, *args, **kwargs):
+            if client.count == 2:
+                raise KeyboardInterrupt
+            return original(client, *args, **kwargs)
+
+        runner.ProbeClient.observe = observe
+        try:
+            result = run_scan(ScanConfig(self.url, interval=0, repeat=3), CORPUS, on_row=interrupt)
+        finally:
+            runner.ProbeClient.observe = original
+        self.assertEqual(result["stop_reason"], "cancelled")
+        self.assertEqual([row["phase"] for row in result["rows"]], ["baseline", "probe"])
+        self.assertEqual((result["rows"][1]["attempts"], result["rows"][1]["status"]), (1, 200))
+
+    def test_exact_budget_with_repeats_and_unsendable_inputs_is_completed(self):
+        corpus = {"lab": [{"name": "bad", "value": "x\r\ny", "header_name": "X-A"},
+                          {"name": "ok", "value": "firestorm-ok", "header_name": "X-A"}]}
+        result = run_scan(ScanConfig(self.url, interval=0, repeat=2, max_requests=3), corpus)
+        self.assertEqual((result["requests"], result["stop_reason"]), (3, "completed"))
+        refused = run_scan(ScanConfig("http://127.0.0.1:1/", interval=0, repeat=2, max_requests=2, baseline=False,
+                                      only_deliveries={"GET+Query"}), CORPUS)
+        self.assertEqual(refused["stop_reason"], "completed")
+        short = run_scan(ScanConfig(self.url, interval=0, repeat=2, max_requests=2), corpus)
+        self.assertEqual(short["stop_reason"], "budget_reached")
+
+    def test_time_limit_holds_after_the_pacing_wait(self):
+        hits = len(self.server.hits)
+        started = time.monotonic()
+        result = run_scan(ScanConfig(self.url, interval=1.5, max_time=0.5), CORPUS)
+        self.assertEqual((result["requests"], result["stop_reason"]), (1, "time_limit_reached"))
+        self.assertEqual(len(self.server.hits) - hits, 1)
+        self.assertLess(time.monotonic() - started, 1.4)
+        self.assertTrue(all(row["result"] != "skipped" for row in result["rows"]))
+
+    def test_expectations_match_formula_like_names_in_saved_files(self):
+        corpus = {"lab": [{"name": "-1 OR marker", "value": "firestorm-a"}, {"name": "=sum", "value": "firestorm-b"}]}
+        rules_ = [{"probe": "-1 OR marker", "status": 200}, {"probe": "=sum", "status": 200}]
+        with tempfile.TemporaryDirectory() as directory:
+            saved = Path(directory) / "r.csv"
+            saved.write_text(csv_text(run_scan(ScanConfig(self.url, interval=0), corpus)["rows"]), encoding="utf-8")
+            code, out, _ = self.cli("--from-csv", str(saved), "--expect", self.write(directory, rules_), "--plain", "--quiet")
+        self.assertEqual(code, 0)
+        self.assertIn("rules without a matching row 0", out)
+
+    def test_expectation_files_reject_unprintable_text_typos_and_deep_nesting(self):
+        bad = (
+            '[{"probe":"sur\\ud800*","status":200}]',
+            '[{"probe":"zz\\u001b[2Jq*","status":200}]',
+            '[{"probe":"x","category":"c\\u0007","status":200}]',
+            '[{"probe":"x","note":"n\\u001b","status":200}]',
+            '[{"probe":"x","not_signals":["denial_txt_typo"]}]',
+            "[" * 100000,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for index, text in enumerate(bad):
+                with self.subTest(index=index):
+                    hits = len(self.server.hits)
+                    code, _, err = self.cli("--url", self.url, "--expect", self.write(directory, text), "--plain", "--no-csv")
+                    self.assertEqual(code, 2)
+                    self.assertIn("expectations", err)
+                    self.assertEqual(len(self.server.hits), hits)
+            ok = load_expectations(self.write(directory, [{"probe": "x", "signals": ["watch_lab_page", "reflected"]}]))
+        self.assertEqual(ok[0]["signals"], ("watch_lab_page", "reflected"))
+
+    def test_a_rule_can_expect_a_row_that_was_not_sent(self):
+        rows = [{"phase": "probe", "name": "bad", "category": "lab", "method": "GET+Header", "result": "skipped"}]
+        with tempfile.TemporaryDirectory() as directory:
+            expects_skip = load_expectations(self.write(directory, [{"probe": "bad", "result": "skipped"}]))
+            expects_ok = load_expectations(self.write(directory, [{"probe": "bad", "status": 200}]))
+        self.assertEqual(evaluate(expects_skip, rows)["met"], 1)
+        self.assertEqual(len(evaluate(expects_ok, rows)["unmatched"]), 1)
+
+    def test_junit_distinguishes_cancelled_and_truncated_runs(self):
+        from firestorm.junit import junit_report
+
+        config = ScanConfig(self.url, interval=0)
+        base = {"rows": [], "requests": 0, "planned": 0, "elapsed_seconds": 0.0}
+        self.assertIn("<error", junit_report(config, {**base, "stop_reason": "cancelled"}))
+        for reason in ("budget_reached", "time_limit_reached"):
+            text = junit_report(config, {**base, "stop_reason": reason})
+            self.assertIn("<skipped", text)
+            self.assertNotIn("<error", text)
+        self.assertNotIn("<skipped", junit_report(config, {**base, "stop_reason": "completed"}))
+
+    def test_trend_rejects_other_options_and_never_overwrites_an_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for name in ("a.csv", "b.csv"):
+                paths.append(str(Path(directory) / name))
+                Path(paths[-1]).write_text("name,method,result\nn,GET+Query,skipped\n", encoding="utf-8")
+            before = Path(paths[0]).read_text(encoding="utf-8")
+            for extra in (["--quiet"], ["--csv", "x.csv"], ["--table", "none"], ["--category", "x"], ["--repeat", "2"],
+                          ["--audit-payloads"], ["--rules", "r.json"], ["--json", paths[0]],
+                          ["--save-terminal", paths[1]]):
+                with self.subTest(extra=extra):
+                    self.assertEqual(self.cli("--trend", *paths, "--plain", *extra)[0], 2)
+            self.assertEqual(Path(paths[0]).read_text(encoding="utf-8"), before)
+            self.assertEqual(self.cli("--from-csv", paths[0], "--html", paths[0], "--plain")[0], 2)
+            self.assertEqual(Path(paths[0]).read_text(encoding="utf-8"), before)
+            self.assertEqual(self.cli("--trend", *paths, "--plain")[0], 0)
+
+    def test_dry_run_reads_expectations_and_comparison_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bad = self.write(directory, [{"probe": "x"}])
+            base = ["--url", self.url, "--pack", "reflection", "--dry-run", "--plain"]
+            self.assertEqual(self.cli(*base, "--expect", bad)[0], 2)
+            self.assertEqual(self.cli(*base, "--compare", str(Path(directory) / "missing.csv"))[0], 2)
+            self.assertEqual(self.cli(*base)[0], 0)
+
+    def test_small_wording_and_format_details(self):
+        from firestorm.html_report import _ms
+
+        self.assertEqual([_ms(value) for value in (2, 2.5, 1234567.8, 150.4)], ["2", "2.5", "1234568", "150"])
+        row = {"phase": "probe", "category": "c", "name": "n", "method": "GET+Query", "result": "no_block_signal"}
+        trend = build_trend([("old", [row]), ("new", [{**row, "status": 200}])])
+        self.assertEqual((trend["flips"], trend["stable"]), ([], 1))
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write(directory, "name,method,result,expectation\nn,GET+Query,skipped,<b>x\n", "r.csv")
+            self.assertIsNone(load_results(path)[0]["expectation"])
 
 
 class DemoTests(FixtureCase):

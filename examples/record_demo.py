@@ -96,7 +96,7 @@ def capture_trend(url, directory):
         args += ["--block-status", status, "--csv", paths[-1], "--quiet", "--plain"]
         subprocess.run(args, capture_output=True, check=False, timeout=30)
     args = [sys.executable, "main.py", "--trend", *paths, "--save-terminal", "docs/images/trend.svg"]
-    return record(args, "trend", 0, "3 deliveries changed")
+    return record(args, "trend", 0, "deliveries that changed: 3")
 
 
 def main():

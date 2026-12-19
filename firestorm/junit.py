@@ -49,15 +49,27 @@ def junit_report(config, outcome, changes=None):
         ET.SubElement(properties, "property", name=key, value=_text(value))
     case = _case(run, "firestorm.run", "run finished without a 429, transport or server error")
     rows = outcome["rows"]
-    bad = [row for row in rows if row.get("result") in ERRORS]
+    bad = [
+        row
+        for row in rows
+        if row.get("result") in ERRORS or "attempt_error" in str(row.get("signals") or "").split(";")
+    ]
     if outcome.get("offline"):
         ET.SubElement(case, "skipped", message="rendered from a saved results CSV; nothing was sent")
-    elif bad or outcome["stop_reason"] == "rate_limited":
+    elif bad or outcome["stop_reason"] in {"rate_limited", "cancelled"}:
         detail = "\n".join(
-            f"#{row.get('id')} {row.get('name')} {row.get('method')}: {row.get('result')}" for row in bad[:50]
+            f"#{row.get('id')} {row.get('name')} {row.get('method')}: "
+            + (row.get("result") if row.get("result") in ERRORS else "a repeat attempt failed")
+            for row in bad[:50]
         )
         message = f"stop reason: {outcome['stop_reason'].replace('_', ' ')}; {len(bad)} error rows"
+        if outcome["stop_reason"] == "rate_limited":
+            message += "; an HTTP 429 stopped the run"
         ET.SubElement(case, "error", message=_text(message)).text = _text(detail)
+    elif outcome["stop_reason"] in {"budget_reached", "time_limit_reached"}:
+        # Not an error, and not a clean pass either: part of the selection was never sent.
+        message = f"stop reason: {outcome['stop_reason'].replace('_', ' ')}; some selected requests were not sent"
+        ET.SubElement(case, "skipped", message=message)
     _close(run)
 
     checks = outcome.get("expectations")
@@ -83,7 +95,7 @@ def junit_report(config, outcome, changes=None):
 
     if changes is not None:
         suite = _suite(root, "firestorm.changes")
-        case = _case(suite, "firestorm.changes", f"{changes['unchanged']} deliveries unchanged since the previous run")
+        case = _case(suite, "firestorm.changes", f"{changes['unchanged']} unchanged since the previous run (deliveries)")
         entries = [
             (
                 item["row"],

@@ -8,7 +8,7 @@ $ python main.py --trend examples/demo-results.csv run-2.csv run-3.csv --save-te
 │                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
 │                                                                                                                                  │
 ╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
-  TREND   ·   3 saved runs   ·   3 deliveries changed   ·   19 stayed the same   ·   nothing sent
+  TREND   ·   3 saved runs   ·   deliveries that changed: 3   ·   stayed the same: 19   ·   nothing sent
                                                                                                                                     
   RUN   FILE                                                                                 PROBES   OBSERVATIONS         NOTABLE  
  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 

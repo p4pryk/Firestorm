@@ -101,6 +101,7 @@ def load_results(path):
             if row.get(key) is not None and not low <= row[key] <= high:
                 raise ValueError(f"results file line {number}: {key} is out of range")
         row["body_truncated"] = str(row.get("body_truncated")).lower() == "true"
+        row["expectation"] = row.get("expectation") if row.get("expectation") in {"met", "unmet"} else None
         # CSVs from before the phase column still mark their controls by name.
         control = row.get("category") == "baseline" and row.get("name") == "neutral_control"
         row["phase"] = row.get("phase") or ("baseline" if control else "probe")
@@ -188,6 +189,8 @@ def headline(rows):
         )
     else:
         parts.append(f"{_count(len(sent), 'probe row')} could not be compared with a clean neutral control")
+    if compared and len(sent) > compared:
+        parts.append(f"{len(sent) - compared} could not be compared")
     block = sum(row.get("result") == "block_signal" for row in sent)
     if block:
         parts.append(f"{block} carry a block signal" if block != 1 else "1 carries a block signal")

@@ -37,7 +37,12 @@ def build_trend(runs):
             None if key not in run else (_text(run[key].get("status")), _text(run[key].get("result")))
             for run in keyed
         ]
-        transitions = sum(a != b for a, b in zip(states, states[1:]))
+        # A CSV written before the status column existed cannot disagree about the status.
+        known = [None if key not in run else "status" in run[key] for run in keyed]
+        transitions = sum(
+            (a != b) if (a is None or b is None or (ka and kb)) else (a[1] != b[1])
+            for a, b, ka, kb in zip(states, states[1:], known, known[1:])
+        )
         if transitions:
             flips.append(
                 {"category": key[1], "name": key[2], "method": key[3], "states": states, "transitions": transitions}

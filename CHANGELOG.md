@@ -33,6 +33,16 @@
   `--from-csv` rejects options that only shape a live run instead of ignoring them;
   saved numbers are range-checked; errors name the results file correctly; controls in
   CSVs without a `phase` column are recognized.
+- Fixes from a third independent review: an error that only a repeated attempt met is
+  recorded as `attempt_error` and exits 1; Ctrl+C during repeats keeps the completed
+  observation; `budget_reached` and `time_limit_reached` are reported only when selected
+  work was really left unsent; `--max-time` also holds across the pacing interval;
+  expectations match formula-like names in saved CSVs, reject control characters,
+  unknown signal codes and unencodable text before any request, and can expect a
+  `skipped` row; deeply nested JSON files are an input error; JUnit marks cancelled runs
+  as errors and truncated runs as skipped; `--trend` rejects options it would ignore;
+  reports cannot overwrite a file the same command reads; `--dry-run` validates
+  `--expect` and `--compare`.
 - The built-in fixture gains a `flaky` path that denies every second identical request.
 
 ## 3.9.0 — Unreleased

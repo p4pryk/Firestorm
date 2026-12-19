@@ -7,9 +7,10 @@ and a met one confirms neither a WAF block nor that the application is safe.
 """
 
 import fnmatch
-import json
+import re
 
 from .engine import DELIVERY_NAMES, RESULTS
+from .rules import SIGNAL_LABELS, load_json
 
 COMPARISONS = (
     "same_sample",
@@ -34,14 +35,30 @@ def _listed(rule, key, index, check, what):
     return tuple(values)
 
 
+_WATCH = re.compile(r"watch_[a-z][a-z0-9_]{1,23}")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
 def _code(value):
-    return isinstance(value, str) and 0 < len(value) <= 40 and value.replace("_", "").isalnum()
+    """A signal this version can emit; a typo must not pass as a rule that is always met."""
+    return isinstance(value, str) and (value in SIGNAL_LABELS or bool(_WATCH.fullmatch(value)))
+
+
+def _label(value):
+    """Printable text that can be written to every report: no control characters, valid UTF-8."""
+    if not isinstance(value, str) or not 0 < len(value) <= 200 or _CONTROL.search(value):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
 
 
 def load_expectations(path):
     """Read and validate an expectations file. Returns a tuple of normalized rules."""
     with open(path, encoding="utf-8-sig") as handle:
-        data = json.load(handle)
+        data = load_json(handle, "expectations")
     entries = data.get("expectations") if isinstance(data, dict) else data
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_EXPECTATIONS:
         raise ValueError(f"expectations: expected a list of 1-{MAX_EXPECTATIONS} entries")
@@ -51,16 +68,16 @@ def load_expectations(path):
         if not isinstance(entry, dict) or set(entry) - _KEYS:
             raise ValueError(f"expectations: entry {index}: unknown key or not an object")
         probe = entry.get("probe")
-        if not isinstance(probe, str) or not 0 < len(probe) <= 200:
-            raise ValueError(f"expectations: entry {index}: probe must be a name or glob")
+        if not _label(probe):
+            raise ValueError(f"expectations: entry {index}: probe must be a printable name or glob")
         category = entry.get("category")
-        if category is not None and (not isinstance(category, str) or not 0 < len(category) <= 200):
-            raise ValueError(f"expectations: entry {index}: category must be a name or glob")
+        if category is not None and not _label(category):
+            raise ValueError(f"expectations: entry {index}: category must be a printable name or glob")
         delivery = entry.get("delivery")
         if delivery is not None and str(delivery).lower() not in deliveries:
             raise ValueError(f"expectations: entry {index}: delivery must be one of " + ", ".join(DELIVERY_NAMES))
         note = entry.get("note")
-        if note is not None and (not isinstance(note, str) or len(note) > 200):
+        if note is not None and not _label(note):
             raise ValueError(f"expectations: entry {index}: note must be text of up to 200 characters")
         rule = {
             "index": index,
@@ -76,8 +93,10 @@ def load_expectations(path):
                 lambda v: isinstance(v, int) and not isinstance(v, bool) and 100 <= v <= 599,
                 "HTTP status codes between 100 and 599",
             ),
-            "signals": _listed(entry, "signals", index, _code, "signal codes"),
-            "not_signals": _listed(entry, "not_signals", index, _code, "signal codes"),
+            "signals": _listed(entry, "signals", index, _code, "known signal codes (see --explain-signals)"),
+            "not_signals": _listed(
+                entry, "not_signals", index, _code, "known signal codes (see --explain-signals)"
+            ),
             "comparison": _listed(
                 entry, "comparison", index, lambda v: v in COMPARISONS, "one of " + ", ".join(COMPARISONS)
             ),
@@ -111,10 +130,18 @@ def selector(rule):
     return f"{text} @ {rule['delivery']}" if rule["delivery"] else text
 
 
+def _matches(value, pattern):
+    """Glob match; a saved CSV stores a formula-like name with a leading apostrophe."""
+    text = str(value or "")
+    if fnmatch.fnmatchcase(text, pattern):
+        return True
+    return text.startswith("'") and text[1:].lstrip().startswith(("=", "+", "-", "@")) and fnmatch.fnmatchcase(text[1:], pattern)
+
+
 def _applies(rule, row):
     return (
-        fnmatch.fnmatchcase(str(row.get("name") or ""), rule["probe"])
-        and (rule["category"] is None or fnmatch.fnmatchcase(str(row.get("category") or ""), rule["category"]))
+        _matches(row.get("name"), rule["probe"])
+        and (rule["category"] is None or _matches(row.get("category"), rule["category"]))
         and (rule["delivery"] is None or row.get("method") == rule["delivery"])
     )
 
@@ -150,7 +177,10 @@ def evaluate(rules, rows):
         matched = [
             row
             for row in rows
-            if row.get("phase") != "baseline" and row.get("result") != "skipped" and _applies(rule, row)
+            if row.get("phase") != "baseline"
+            # A row that was never sent can only satisfy a rule that expects exactly that.
+            and (row.get("result") != "skipped" or "skipped" in (rule["result"] or ()))
+            and _applies(rule, row)
         ]
         if not matched:
             unmatched.append(rule)

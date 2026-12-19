@@ -141,6 +141,48 @@ def planned_requests(corpus, baseline=True, control_samples=1, only=None, repeat
     return len(schedule(corpus, baseline, control_samples, only, repeat))
 
 
+ATTEMPT_ERRORS = {"transport_error", "server_error", "rate_limited"}
+
+
+def _signal_codes(row):
+    row["signals"] = ";".join(signal.code for signal in row.get("_signals") or ())
+
+
+def _repeat(client, config, row, delivery, done, unfinished, record):
+    """Send the same delivery again. The first attempt stays the row; the rest measure agreement.
+
+    The row is recorded even when Ctrl+C arrives mid-way, so a completed observation is kept.
+    """
+    category, payload, method, kwargs = delivery
+    attempts = agree = 1
+    failed = []
+    try:
+        if row.get("status") is not None:
+            while attempts < config.repeat:
+                if done():
+                    unfinished.append(True)
+                    break
+                again = client.observe(config.url, category, payload, method, kwargs, config.block_status)
+                if again.get("result") == "skipped":
+                    unfinished.append(True)
+                    break
+                attempts += 1
+                agree += same_response(row, again)
+                if again.get("result") in ATTEMPT_ERRORS and again.get("result") != row.get("result"):
+                    failed.append(again["result"])
+    finally:
+        row.update(attempts=attempts, attempts_agree=agree)
+        extra = []
+        if agree < attempts:
+            extra.append(rules.Signal("inconsistent", rules.SIGNAL_LABELS["inconsistent"], f"{agree}/{attempts} agree"))
+        if failed:
+            # An error that only a later attempt met must still be visible and fail the run.
+            extra.append(rules.Signal("attempt_error", rules.SIGNAL_LABELS["attempt_error"], ", ".join(failed)))
+        row["_signals"] = tuple(row.get("_signals") or ()) + tuple(extra)
+        _signal_codes(row)
+        record(row)
+
+
 def run_scan(config, corpus, on_row=None, cancel=None):
     cancel = cancel if cancel is not None else Event()
     client = ProbeClient(
@@ -148,6 +190,7 @@ def run_scan(config, corpus, on_row=None, cancel=None):
     )
     rows, controls = [], {}
     started = time.monotonic()
+    client.deadline = None if config.max_time is None else started + config.max_time
 
     def record(row):
         row["id"] = len(rows) + 1
@@ -156,24 +199,38 @@ def run_scan(config, corpus, on_row=None, cancel=None):
             # Callbacks get the same minimized row that is exported: no body sample.
             on_row({key: value for key, value in row.items() if not key.startswith("_")}, client.count)
 
-    timed_out = []
+    # Set when a stop left selected work unsent; ending exactly on a limit is still "completed".
+    unfinished = []
 
     def done():
-        # The time limit is checked between requests; one in flight still ends by --timeout.
-        if config.max_time is not None and not timed_out and time.monotonic() - started >= config.max_time:
-            timed_out.append(True)
-        return bool(timed_out) or cancel.is_set() or client.stopped or client.count >= client.max_requests
+        # Checked between requests; the client re-checks after its pacing wait.
+        if client.deadline is not None and time.monotonic() >= client.deadline:
+            client.timed_out = True
+        return client.timed_out or cancel.is_set() or client.stopped or client.count >= client.max_requests
+
+    def halted():
+        if done():
+            unfinished.append(True)
+            return True
+        return False
+
+    def unsent(row):
+        """A row the client refused because a limit or a cancel arrived while it waited."""
+        if row.get("result") == "skipped" and done():
+            unfinished.append(True)
+            return True
+        return False
 
     try:
         for category, payloads in corpus.items():
             for payload in payloads:
-                if done():
+                if halted():
                     break
                 attempts, supported = selected_deliveries(category, payload, config.only_deliveries)
                 if not supported:
                     record(send_payload(client, config.url, category, payload)[0])
                 for method, kwargs in attempts:
-                    if done():
+                    if halted():
                         break
                     baseline = None
                     if config.baseline:
@@ -191,8 +248,12 @@ def run_scan(config, corpus, on_row=None, cancel=None):
                                     config.block_status,
                                     phase="baseline",
                                 )
+                                if unsent(sample):
+                                    break
                                 sample["comparison"] = "control"
                                 samples.append(sample)
+                            if not samples:
+                                break
                             stability = control_stability(samples)
                             for sample in samples:
                                 sample["control_stability"] = stability
@@ -202,9 +263,11 @@ def run_scan(config, corpus, on_row=None, cancel=None):
                             samples[0]["_unstable"] = len({sample["status"] for sample in samples}) > 1
                             controls[key] = samples[0]
                         baseline = controls[key]
-                    if done():
+                    if halted():
                         break
                     row = client.observe(config.url, category, payload, method, kwargs, config.block_status)
+                    if unsent(row):
+                        break
                     row["comparison"] = compare(row, baseline)
                     if baseline:
                         row.update(baseline_status=baseline["status"], baseline_result=baseline["result"])
@@ -217,30 +280,12 @@ def run_scan(config, corpus, on_row=None, cancel=None):
                             stability=baseline.get("_stability"),
                         )
                         row["similarity"] = similarity
-                        merged = tuple(row.get("_signals") or ()) + extra
-                        row["_signals"] = merged
-                        row["signals"] = ";".join(signal.code for signal in merged)
-                    if config.repeat > 1 and row.get("status") is not None:
-                        # The first attempt is the row; later ones only measure agreement.
-                        attempts = agree = 1
-                        while attempts < config.repeat and not done():
-                            again = client.observe(
-                                config.url, category, payload, method, kwargs, config.block_status
-                            )
-                            if again.get("result") == "skipped":
-                                break
-                            attempts += 1
-                            agree += same_response(row, again)
-                        row.update(attempts=attempts, attempts_agree=agree)
-                        if agree < attempts:
-                            signal = rules.Signal(
-                                "inconsistent", rules.SIGNAL_LABELS["inconsistent"], f"{agree}/{attempts} agree"
-                            )
-                            row["_signals"] = tuple(row.get("_signals") or ()) + (signal,)
-                            row["signals"] = ";".join(item.code for item in row["_signals"])
-                    record(row)
-            if done():
-                break
+                        row["_signals"] = tuple(row.get("_signals") or ()) + extra
+                    if config.repeat > 1 and row.get("result") != "skipped":
+                        _repeat(client, config, row, (category, payload, method, kwargs), done, unfinished, record)
+                    else:
+                        _signal_codes(row)
+                        record(row)
     except KeyboardInterrupt:
         cancel.set()
     finally:
@@ -255,20 +300,15 @@ def run_scan(config, corpus, on_row=None, cancel=None):
     planned = schedule(
         corpus, config.baseline, config.control_samples, config.only_deliveries, config.repeat
     )
-    expected = sum(step["phase"] == "probe" for step in planned)
-    observed = sum(
-        (row.get("attempts") or 1) for row in rows if row["phase"] == "probe" and row["method"] != "UNSUPPORTED"
-    )
     reason = (
         "cancelled"
         if cancel.is_set()
         else "rate_limited"
         if client.stopped
         else "time_limit_reached"
-        if timed_out and observed < expected
-        # Ending exactly on the budget with nothing left unsent is a completed run.
+        if client.timed_out and unfinished
         else "budget_reached"
-        if client.count >= config.max_requests and observed < expected
+        if client.count >= config.max_requests and unfinished
         else "completed"
     )
     return {

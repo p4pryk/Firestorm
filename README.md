@@ -154,7 +154,7 @@ Each command below is complete. Replace the URL with your own authorized lab end
 | Compare two saved runs later, offline | `firestorm --from-csv after.csv --compare before.csv --html report.html` |
 | Write down what you expect and check it | `firestorm --url … --expect expectations.json` (exit 4 when unmet) |
 | Understand one row of a saved run | `firestorm --from-csv run.csv --quiet --explain 13` |
-| Find flaky behaviour | `firestorm --url … --repeat 3 --control-samples 3` |
+| Find flaky behaviour | `firestorm --url … --repeat 3 --control-samples 3 --max-requests 200` |
 | See which deliveries changed over several runs | `firestorm --trend mon.csv tue.csv wed.csv` |
 | Gate a pipeline | `firestorm --url … --quiet --expect e.json --compare base.csv --fail-on-change --junit junit.xml --max-time 120` |
 
@@ -165,7 +165,7 @@ Shell completion for the options:
 
 ```sh
 firestorm --completion bash > ~/.local/share/bash-completion/completions/firestorm
-firestorm --completion zsh  > ~/.zfunc/_firestorm      # or: source <(firestorm --completion zsh)
+source <(firestorm --completion zsh)   # in ~/.zshrc, after compinit
 firestorm --completion fish > ~/.config/fish/completions/firestorm.fish
 ```
 
@@ -304,6 +304,7 @@ phrase lists live in that one small, auditable file.
 | `content_type_shift` | The response content-type family differs from the neutral control's (e.g. `html → json`). |
 | `body_divergence` | The sampled body is below a `0.90` similarity ratio against the neutral control. Dynamic content, reflection and validation all cause divergence. |
 | `inconsistent` | With `--repeat`: the same delivery did not get the same status and body sample every time. Rate limiting, caching, load balancing or a stateful filter can all cause it. |
+| `attempt_error` | With `--repeat`: a later attempt ended in a transport error, a server error or a 429 although the first did not. The run exits 1. |
 | `latency_outlier` | A delivery ≥ 300 ms that is ≥ 3× its control's time. Timing, not attribution. |
 | `vendor_string` | A vendor name appears in the body. **Informational only — explicitly not a block signal.** |
 | `cache_hit` | The response has an `Age` header above zero. A cached copy may not reflect this request, so its comparison is weaker. |
@@ -430,7 +431,8 @@ python main.py --trend monday.csv tuesday.csv wednesday.csv --json trend.json
 ```
 
 With `--fail-on-change` it exits 3 when any delivery changed. `--trend` accepts only
-`--json`, `--fail-on-change` and `--plain`.
+`--json`, `--save-terminal`, `--fail-on-change` and `--plain`; any other option is
+rejected instead of being ignored.
 
 `--junit PATH` writes JUnit XML for pipelines that display test reports. It contains one
 case for the run itself (an error on a 429, transport or server error), one per
@@ -448,8 +450,9 @@ python main.py --from-csv after.csv --compare before.csv --html report.html --fa
 ```
 
 The endpoint, stop reason and total time are not stored in the CSV, so an offline report
-shows them as not recorded. Exit codes are 0, 2 for an unreadable file, and 3 with
-`--fail-on-change`; exit 1 is reserved for live runs. `--csv` is written only when given.
+shows them as not recorded. Exit codes are 0, 2 for an unreadable file, 3 with
+`--fail-on-change` and 4 with an unmet `--expect`; exit 1 is reserved for live runs. A
+report path that names a file the same command reads is refused. `--csv` is written only when given.
 Options that only shape a live run, such as `--category`, `--probe`, `--pack` or
 `--repeat`, are rejected here instead of being ignored.
 
@@ -478,10 +481,10 @@ expect to observe; see
 
 | Key | Meaning |
 |---|---|
-| `probe` | Required. Input name or glob |
+| `probe` | Required. Input name or glob (`*`, `?`, `[abc]`; write a literal `[` as `[[]`) |
 | `category`, `delivery` | Optional. Category glob and one delivery such as `GET+Query` |
 | `result`, `status`, `comparison` | One value or a list; the row must have one of them |
-| `signals`, `not_signals` | Signal codes that must all be present, or must all be absent |
+| `signals`, `not_signals` | Signal codes that must all be present, or must all be absent. Unknown codes are rejected, so a typo cannot pass silently |
 | `note` | Optional text for your own reference |
 
 The report lists the rows that did not match and the rules that matched no row at all,
@@ -622,7 +625,8 @@ it is not a redaction or anonymization guarantee. Keep operator-supplied labels 
 of secrets. Spreadsheet formula prefixes are neutralized.
 
 `--max-time SECONDS` bounds the whole run by the clock as well: once it has passed, no
-new request starts and the stop reason is `time limit reached`. A request already in
+new request starts — the pacing interval is not waited out past the limit — and the stop
+reason is `time limit reached`. A request already in
 flight still ends by `--timeout`.
 
 A budget can stop midway through an input's deliveries. Unvisited inputs are not
@@ -642,11 +646,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**175 test cases pass locally on Python 3.13.** The suite includes
+**186 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **111 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **122 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -670,14 +674,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 111 feature cases cover repeated controls and their budget, the stability-adjusted
+The 122 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
 bundled pack data, the `main.py` launcher) the signal reference, response groups, cache and transport-failure signals, import notes,
-the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, expectations and their exit code, repeated deliveries, the time limit, JUnit XML, the trend view, shell completion, the one-sentence summary and quiet mode, the live dashboard state, regressions from a second review, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
+the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, expectations and their exit code, repeated deliveries, the time limit, JUnit XML, the trend view, shell completion, the one-sentence summary and quiet mode, the live dashboard state, regressions from a second and a third review, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
 restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
