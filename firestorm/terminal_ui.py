@@ -478,7 +478,11 @@ def evidence_table(rows, width):
         ]
         if not compact:
             cells.append(str(row.get("response_group") or "–"))
-            badges = _signal_badges(row.get("signals"))
+            shown = row.get("signals") or ""
+            if comparison.startswith("different status"):
+                # The BASELINE column already says it; the CSV and signals panel keep the code.
+                shown = ";".join(code for code in shown.split(";") if code != "status_shift")
+            badges = _signal_badges(shown)
             if row.get("attempts"):
                 badges.append(f"  {row.get('attempts_agree')}/{row['attempts']} agree", style="#7b879a")
             if row.get("expectation") == "unmet":

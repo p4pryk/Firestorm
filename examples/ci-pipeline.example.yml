@@ -16,6 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # Firestorm is not published to a package index; install it from a checkout.
       - run: python -m pip install /path/to/firestorm-checkout
       # Replace with the command that starts your own lab on 127.0.0.1.
       - run: python -m firestorm.fixture --port 8765 &
