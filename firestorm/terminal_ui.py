@@ -904,7 +904,10 @@ def print_getting_started(console):
         ("firestorm --url URL --dry-run", "Preview the exact requests for your lab; nothing is sent"),
         ("firestorm --url URL", "Run the default pack against an authorized lab endpoint"),
         ("firestorm --url URL --html report.html", "Also write a self-contained HTML report to share"),
+        ("firestorm --url URL --expect FILE.json", "Check the run against expectations you wrote down"),
         ("firestorm --from-csv RUN.csv --compare OLD.csv", "Compare two saved runs; nothing is sent"),
+        ("firestorm --from-csv RUN.csv --explain 7", "Describe one row of a saved run in words"),
+        ("firestorm --trend A.csv B.csv C.csv", "See which deliveries changed across saved runs"),
         ("firestorm --help", "Every option"),
     ):
         steps.add_row(command, Text(meaning, style="#aeb7c6"))

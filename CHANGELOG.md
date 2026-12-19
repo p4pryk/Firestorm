@@ -19,6 +19,7 @@
 - `--trend` accepts `--save-terminal`.
 - The live dashboard shows signal counts, how many probes differ from their control and a
   latency sparkline.
+- `--help` groups the options by purpose and lists the exit codes.
 - Add `--completion bash|zsh|fish`: print a shell completion script built from the options.
 - README gains a recipes table; `examples/ci-pipeline.example.yml` shows a pipeline gate.
 - Add `--junit PATH`: JUnit XML with one case per expectation rule, one per changed

@@ -152,97 +152,92 @@ complete -o filenames -F _firestorm firestorm
 def parse_args(argv):
     parser = argparse.ArgumentParser(
         prog="firestorm",
+        usage="firestorm (--url URL | --demo | --from-csv FILE | --trend CSV CSV ...) [options]",
         description="Firestorm: HTTP observations, not exploit validation",
+        epilog="Exit codes: 0 no error recorded (not a security pass), 1 a 429, transport or server error, "
+        "2 invalid input or output, 3 a change with --fail-on-change, 4 an unmet expectation, "
+        "130 interrupted. Run with no arguments for a getting-started screen.",
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"firestorm {VERSION}")
-    parser.add_argument("--url", help="Exact HTTP(S) lab endpoint (literal loopback by default)")
-    parser.add_argument("--host", help="Legacy literal IP/hostname; prefer --url")
-    parser.add_argument("--port", type=int, default=80)
-    parser.add_argument(
-        "--allow-remote", action="store_true", help="Explicitly permit an authorized remote lab"
-    )
-    parser.add_argument("--block-status", help="Comma-separated status signals; never confirms WAF action")
-    parser.add_argument("--timeout", type=float, default=5)
-    parser.add_argument("--interval", type=float, default=0.2, help="Minimum seconds between request starts")
-    parser.add_argument("--max-requests", type=int, default=100)
-    parser.add_argument(
-        "--max-time", type=float, help="Stop starting new requests after this many seconds; default no limit"
-    )
-    parser.add_argument("--category", action="append", help="Select a category; repeatable")
-    parser.add_argument("--probe", action="append", help="Keep inputs whose name matches this glob; repeatable")
-    parser.add_argument(
-        "--delivery", action="append", help="Keep only this delivery, e.g. GET+Query; repeatable"
-    )
-    parser.add_argument("--dry-run", action="store_true", help="Show the planned requests and send nothing")
-    parser.add_argument(
-        "--table",
-        choices=("auto", "all", "notable", "none"),
-        default="auto",
-        help="Evidence rows to print; the CSV always has every row",
-    )
-    parser.add_argument("--markdown", help="Also write a Markdown summary to this path")
-    parser.add_argument("--junit", help="Also write JUnit XML for --expect and --compare checks to this path")
-    parser.add_argument("--html", help="Also write a self-contained HTML report to this path")
-    parser.add_argument(
-        "--from-csv", help="Render a saved results CSV again (with --compare, --html ...); sends nothing"
-    )
-    parser.add_argument(
-        "--fail-on-change", action="store_true", help="With --compare: exit 3 if anything changed"
-    )
-    parser.add_argument("--payloads-only", help="Use only this JSON/CSV/TXT input file")
-    parser.add_argument("--extra-payloads", action="append", default=[])
-    parser.add_argument("--audit-payloads", action="store_true")
-    parser.add_argument("--pack", default="core", choices=(*PACKS, "core", "research", "legacy"))
-    parser.add_argument("--no-baseline", action="store_true", help="Disable neutral controls")
-    parser.add_argument(
+    add = parser.add_argument_group("target").add_argument
+    add("--url", help="Exact HTTP(S) lab endpoint (literal loopback by default)")
+    add("--host", help="Legacy literal IP/hostname; prefer --url")
+    add("--port", type=int, default=80, help="Port for --host; default 80")
+    add("--allow-remote", action="store_true", help="Explicitly permit an authorized remote lab")
+    add("--demo", action="store_true", help="Run a pack against the built-in loopback fixture; no target needed")
+
+    add = parser.add_argument_group("what to send").add_argument
+    add("--pack", default="core", choices=(*PACKS, "core", "research", "legacy"), help="Probe pack; default core")
+    add("--category", action="append", help="Select a category; repeatable")
+    add("--probe", action="append", help="Keep inputs whose name matches this glob; repeatable")
+    add("--delivery", action="append", help="Keep only this delivery, e.g. GET+Query; repeatable")
+    add("--payloads-only", help="Use only this JSON/CSV/TXT input file")
+    add("--extra-payloads", action="append", default=[], help="Add inputs from this file; repeatable")
+    add("--dry-run", action="store_true", help="Show the planned requests and send nothing")
+
+    add = parser.add_argument_group("limits").add_argument
+    add("--max-requests", type=int, default=100, help="Request budget, controls included; default 100")
+    add("--max-time", type=float, help="Stop starting new requests after this many seconds; default no limit")
+    add("--interval", type=float, default=0.2, help="Minimum seconds between request starts; default 0.2")
+    add("--timeout", type=float, default=5, help="Seconds to wait for one response; default 5")
+
+    add = parser.add_argument_group("controls and rules").add_argument
+    add("--no-baseline", action="store_true", help="Disable neutral controls")
+    add(
         "--control-samples",
         type=int,
         default=1,
         help="Send each neutral control 1-5 times to measure its own stability",
     )
-    parser.add_argument(
+    add(
         "--repeat",
         type=int,
         default=1,
         help="Send each probe delivery 1-5 times and record whether the responses agree",
     )
-    parser.add_argument("--rules", help="JSON file with extra denial phrases and signal thresholds")
-    parser.add_argument(
-        "--expect", help="JSON file of expected observations per probe; exit 4 when one is unmet"
+    add("--block-status", help="Comma-separated status signals; never confirms WAF action")
+    add("--rules", help="JSON file with extra denial phrases and signal thresholds")
+
+    add = parser.add_argument_group("checks").add_argument
+    add("--expect", help="JSON file of expected observations per probe; exit 4 when one is unmet")
+    add("--compare", help="Earlier Firestorm CSV; report what changed since that run")
+    add("--fail-on-change", action="store_true", help="With --compare or --trend: exit 3 if anything changed")
+
+    add = parser.add_argument_group("output").add_argument
+    add(
+        "--table",
+        choices=("auto", "all", "notable", "none"),
+        default="auto",
+        help="Evidence rows to print; the CSV always has every row",
     )
-    parser.add_argument("--compare", help="Earlier Firestorm CSV; report what changed since that run")
-    parser.add_argument("--json", help="Also write a machine-readable JSON report to this path")
-    parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Run a pack against the built-in loopback fixture; no target needed",
-    )
-    parser.add_argument(
+    add("--quiet", action="store_true", help="Print the one-line summary and any checks, not the full report")
+    add("--explain", action="append", type=int, metavar="ROW", help="Describe this row number in words; repeatable")
+    add("--plain", action="store_true", help="Disable terminal colors")
+    add("--csv", default="firestorm-results.csv", help="Results CSV path; default firestorm-results.csv")
+    add("--no-csv", action="store_true", help="Do not write the results CSV")
+    add("--json", help="Also write a machine-readable JSON report to this path")
+    add("--markdown", help="Also write a Markdown summary to this path")
+    add("--html", help="Also write a self-contained HTML report to this path")
+    add("--junit", help="Also write JUnit XML for --expect and --compare checks to this path")
+    add("--save-terminal", help="Save the terminal rendering as SVG, or HTML for .html")
+
+    add = parser.add_argument_group("saved runs (nothing is sent)").add_argument
+    add("--from-csv", help="Render a saved results CSV again (with --compare, --expect, --html ...)")
+    add(
         "--trend",
         nargs="+",
         metavar="CSV",
-        help="Line up 2-20 saved results CSVs, oldest first, and list deliveries that changed; sends nothing",
+        help="Line up 2-20 saved results CSVs, oldest first, and list deliveries that changed",
     )
-    parser.add_argument(
-        "--completion", choices=("bash", "zsh", "fish"), help="Print a shell completion script and exit"
-    )
-    parser.add_argument("--list-packs", action="store_true", help="Show the shipped packs and exit")
-    parser.add_argument("--describe", action="store_true", help="Show every input of --pack and exit")
-    parser.add_argument(
-        "--explain-signals", action="store_true", help="Show what each signal means (with --rules applied)"
-    )
-    parser.add_argument("--save-terminal", help="Save the terminal rendering as SVG, or HTML for .html")
-    parser.add_argument("--profile", help="JSON file of option defaults; command-line options win")
-    parser.add_argument("--plain", action="store_true", help="Disable terminal colors")
-    parser.add_argument(
-        "--explain", action="append", type=int, metavar="ROW", help="Describe this row number in words; repeatable"
-    )
-    parser.add_argument(
-        "--quiet", action="store_true", help="Print the one-line summary and any checks, not the full report"
-    )
-    parser.add_argument("--csv", default="firestorm-results.csv")
-    parser.add_argument("--no-csv", action="store_true")
+
+    add = parser.add_argument_group("reference (nothing is sent)").add_argument
+    add("--list-packs", action="store_true", help="Show the shipped packs and exit")
+    add("--describe", action="store_true", help="Show every input of --pack and exit")
+    add("--explain-signals", action="store_true", help="Show what each signal means (with --rules applied)")
+    add("--audit-payloads", action="store_true", help="Print a JSON audit of the legacy corpus and exit")
+    add("--completion", choices=("bash", "zsh", "fish"), help="Print a shell completion script and exit")
+    add("--profile", help="JSON file of option defaults; command-line options win")
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         argv = profile_arguments(parser, argv) + argv
