@@ -28,6 +28,7 @@ from .payloads import PAYLOADS
 from .rules import load_ruleset
 from .runner import ScanConfig
 from .terminal_ui import (
+    ReportOptions,
     describe_pack,
     print_getting_started,
     print_packs,
@@ -402,23 +403,9 @@ def run(args):
         try:
             rows = load_results(args.from_csv)
             previous = load_previous(args.compare) if args.compare else None
-            outcome = render_saved(
-                rows,
-                args.from_csv,
-                None if args.no_csv else args.csv,
-                args.plain,
-                args.save_terminal,
-                previous=previous,
-                json_path=args.json,
-                table=args.table,
-                markdown_path=args.markdown,
-                html_path=args.html,
-                ruleset=load_ruleset(args.rules) if args.rules else None,
-                expectations=load_expectations(args.expect) if args.expect else None,
-                junit_path=args.junit,
-                quiet=args.quiet,
-                explain=args.explain,
-            )
+            options = _report_options(args, previous, load_expectations(args.expect) if args.expect else None)
+            ruleset = load_ruleset(args.rules) if args.rules else None
+            outcome = render_saved(rows, args.from_csv, options, ruleset)
         except (OSError, ValueError) as exc:
             print(f"Input/output error: {exc}", file=sys.stderr)
             return 2
@@ -480,22 +467,7 @@ def run(args):
         # Read the earlier run first: --compare and --csv may name the same file.
         previous = load_previous(args.compare) if args.compare else None
         expectations = load_expectations(args.expect) if args.expect else None
-        outcome = run_terminal(
-            config,
-            corpus,
-            None if args.no_csv else args.csv,
-            args.plain,
-            args.save_terminal,
-            previous=previous,
-            json_path=args.json,
-            table=args.table,
-            markdown_path=args.markdown,
-            html_path=args.html,
-            expectations=expectations,
-            junit_path=args.junit,
-            quiet=args.quiet,
-            explain=args.explain,
-        )
+        outcome = run_terminal(config, corpus, _report_options(args, previous, expectations))
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)
         return 130
@@ -509,6 +481,23 @@ def run(args):
     ):
         return 1
     return _checks_code(args, outcome)
+
+
+def _report_options(args, previous, expectations):
+    return ReportOptions(
+        csv_path=None if args.no_csv else args.csv,
+        plain=args.plain,
+        screenshot=args.save_terminal,
+        previous=previous,
+        json_path=args.json,
+        table=args.table,
+        markdown_path=args.markdown,
+        html_path=args.html,
+        expectations=expectations,
+        junit_path=args.junit,
+        quiet=args.quiet,
+        explain=args.explain,
+    )
 
 
 def _checks_code(args, outcome):

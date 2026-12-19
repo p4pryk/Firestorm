@@ -3,6 +3,7 @@ rich evidence report. Every rendered value is an observation, never a verdict.""
 
 import statistics
 from collections import Counter, deque
+from dataclasses import dataclass
 from pathlib import Path
 
 from rich import box
@@ -1008,24 +1009,32 @@ def print_plan(console, config, corpus):
     return steps
 
 
-def run_terminal(
-    config,
-    corpus,
-    csv_path=None,
-    plain=False,
-    screenshot=None,
-    previous=None,
-    json_path=None,
-    table="all",
-    markdown_path=None,
-    html_path=None,
-    expectations=None,
-    junit_path=None,
-    quiet=False,
-    explain=None,
-):
-    # Record only when an SVG was asked for; dashboard frames are never recorded.
-    console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
+@dataclass
+class ReportOptions:
+    """Where a finished run goes: the terminal view and every optional export."""
+
+    csv_path: object = None
+    plain: bool = False
+    screenshot: object = None
+    previous: object = None
+    json_path: object = None
+    table: str = "all"
+    markdown_path: object = None
+    html_path: object = None
+    expectations: object = None
+    junit_path: object = None
+    quiet: bool = False
+    explain: object = None
+
+    def console(self):
+        # Record only when a rendering was asked for; dashboard frames are never recorded.
+        return Console(record=bool(self.screenshot), color_system=None if self.plain else "auto", highlight=False)
+
+
+def run_terminal(config, corpus, options=None):
+    options = options or ReportOptions()
+    screenshot, plain = options.screenshot, options.plain
+    console = options.console()
     total = min(
         config.max_requests,
         planned_requests(
@@ -1056,43 +1065,13 @@ def run_terminal(
     if outcome["stop_reason"] != "completed":
         console.print("[dim]Selected inputs or deliveries may remain untested.[/]")
     console.print()
-    return _finish(
-        console,
-        config,
-        outcome,
-        csv_path,
-        screenshot,
-        previous,
-        json_path,
-        table,
-        markdown_path,
-        html_path,
-        expectations,
-        junit_path,
-        quiet,
-        explain,
-    )
+    return _finish(console, config, outcome, options)
 
 
-def render_saved(
-    rows,
-    source,
-    csv_path=None,
-    plain=False,
-    screenshot=None,
-    previous=None,
-    json_path=None,
-    table="all",
-    markdown_path=None,
-    html_path=None,
-    ruleset=None,
-    expectations=None,
-    junit_path=None,
-    quiet=False,
-    explain=None,
-):
+def render_saved(rows, source, options=None, ruleset=None):
     """Render a saved results CSV again. Nothing is sent."""
-    console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
+    options = options or ReportOptions()
+    console = options.console()
     config = ScanConfig(f"not recorded (rendered from {Path(source).name})", rules=ruleset)
     outcome = {
         "rows": rows,
@@ -1106,40 +1085,14 @@ def render_saved(
     console.print("[bold]Source[/]", Text(str(source)))
     console.print(Text(f"  SAVED RESULTS   ·   {len(rows)} rows   ·   nothing sent", style="bold #f7b955"))
     console.print()
-    return _finish(
-        console,
-        config,
-        outcome,
-        csv_path,
-        screenshot,
-        previous,
-        json_path,
-        table,
-        markdown_path,
-        html_path,
-        expectations,
-        junit_path,
-        quiet,
-        explain,
-    )
+    return _finish(console, config, outcome, options)
 
 
-def _finish(
-    console,
-    config,
-    outcome,
-    csv_path,
-    screenshot,
-    previous,
-    json_path,
-    table,
-    markdown_path,
-    html_path,
-    expectations=None,
-    junit_path=None,
-    quiet=False,
-    explain=None,
-):
+def _finish(console, config, outcome, options):
+    previous, expectations, screenshot = options.previous, options.expectations, options.screenshot
+    csv_path, table, quiet, explain = options.csv_path, options.table, options.quiet, options.explain
+    json_path, markdown_path = options.json_path, options.markdown_path
+    html_path, junit_path = options.html_path, options.junit_path
     changes = diff_runs(previous, outcome["rows"]) if previous is not None else None
     outcome["changes"] = changes
     # Before the report: the CSV it writes carries the expectation column.
