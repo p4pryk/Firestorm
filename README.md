@@ -373,6 +373,18 @@ and each result. Its content security policy allows only its own stylesheet: no
 scripts, images, fonts or network requests. None of the three includes response bodies
 or input values.
 
+### Trend across saved runs
+
+`--trend` lines up 2–20 results CSVs, oldest first, and lists every delivery whose status
+or result was not the same in all of them, with its state in each run. It sends nothing.
+
+```sh
+python main.py --trend monday.csv tuesday.csv wednesday.csv --json trend.json
+```
+
+With `--fail-on-change` it exits 3 when any delivery changed. `--trend` accepts only
+`--json`, `--fail-on-change` and `--plain`.
+
 `--junit PATH` writes JUnit XML for pipelines that display test reports. It contains one
 case for the run itself (an error on a 429, transport or server error), one per
 `--expect` rule and one per delivery that changed under `--compare`. A passing case is a
@@ -497,6 +509,8 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--rules` | JSON file with extra denial phrases and signal thresholds |
 | `--compare` | Earlier Firestorm CSV; report what changed since that run |
 | `--json`, `--markdown`, `--html`, `--junit` | Also write a JSON report, a Markdown summary, a self-contained HTML report or JUnit XML |
+| `--trend` | Line up 2–20 saved results CSVs and list deliveries that changed; sends nothing |
+| `--max-time` | Stop starting new requests after this many seconds; default no limit |
 | `--from-csv` | Render a saved results CSV again; sends nothing and needs no target |
 | `--fail-on-change` | With `--compare`: exit 3 if anything changed |
 | `--probe`, `--delivery` | Repeatable filters by input-name glob and delivery method |
@@ -557,6 +571,10 @@ SHA-256, baseline status/result, comparison, content-type class, the additive
 values and redirect locations are not exported. A hash permits sample correlation;
 it is not a redaction or anonymization guarantee. Keep operator-supplied labels free
 of secrets. Spreadsheet formula prefixes are neutralized.
+
+`--max-time SECONDS` bounds the whole run by the clock as well: once it has passed, no
+new request starts and the stop reason is `time limit reached`. A request already in
+flight still ends by `--timeout`.
 
 A budget can stop midway through an input's deliveries. Unvisited inputs are not
 invented as observations. Exit 0 means no recorded transport/server error or 429,

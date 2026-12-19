@@ -726,6 +726,63 @@ def _run_with_progress(console, config, corpus, total):
         return run_scan(config, corpus, on_row=lambda row, requests: progress.update(task, completed=requests))
 
 
+def print_trend(console, trend, limit=40):
+    """Several saved runs side by side. Nothing is sent."""
+    runs = trend["runs"]
+    table = Table(box=box.SIMPLE_HEAD, expand=True, header_style="bold #93a2b7")
+    table.add_column("RUN", justify="right", no_wrap=True, style="bold " + EMBER)
+    table.add_column("FILE", ratio=1, no_wrap=True, overflow="ellipsis")
+    table.add_column("PROBES", justify="right", no_wrap=True)
+    table.add_column("OBSERVATIONS", no_wrap=True)
+    table.add_column("NOTABLE", justify="right", no_wrap=True)
+    for index, run in enumerate(runs, 1):
+        tally = Text()
+        for result in COLORS:
+            if run["results"].get(result):
+                tally.append(f"{GLYPHS[result]}{run['results'][result]} ", style=COLORS[result])
+        table.add_row(str(index), Text(run["label"]), str(run["probe_rows"]), tally, str(run["notable"]))
+    print_banner(console)
+    console.print(
+        Text(
+            f"  TREND   ·   {len(runs)} saved runs   ·   {len(trend['flips'])} deliveries changed   ·   "
+            f"{trend['stable']} stayed the same   ·   nothing sent",
+            style="bold #f7b955",
+        )
+    )
+    console.print(table)
+    flips = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
+    flips.add_column("PROBE", no_wrap=True, overflow="ellipsis", ratio=1)
+    flips.add_column("DELIVERY", no_wrap=True)
+    for index in range(1, len(runs) + 1):
+        flips.add_column(str(index), no_wrap=True, justify="center")
+    for item in trend["flips"][:limit]:
+        cells, before = [], None
+        for position, state in enumerate(item["states"]):
+            if state is None:
+                cell = Text("–", style="#55606f")
+            else:
+                cell = Text(f"{GLYPHS.get(state[1], '?')}{state[0]}", style=COLORS.get(state[1], "#7b879a"))
+                if position and state != before:
+                    cell.stylize("bold underline")
+            cells.append(cell)
+            before = state
+        flips.add_row(Text(str(item["name"] or "—")), Text(str(item["method"] or "—"), style="#aeb7c6"), *cells)
+    body = [flips] if trend["flips"] else [Text("Every delivery kept its status and result in every run.")]
+    if len(trend["flips"]) > limit:
+        body.append(Text(f"… {len(trend['flips']) - limit} more in the JSON export", style="#7b879a"))
+    console.print(
+        Panel(
+            Group(*body),
+            border_style=EMBER if trend["flips"] else SURFACE,
+            title="DELIVERIES THAT CHANGED BETWEEN RUNS  (cause not inferred)",
+            title_align="left",
+            padding=(1, 2),
+        )
+    )
+    console.print(legend_line())
+    console.print(boundary_panel())
+
+
 def print_getting_started(console):
     """Shown when the command is run with no arguments. Sends nothing."""
     steps = Table.grid(padding=(0, 2))

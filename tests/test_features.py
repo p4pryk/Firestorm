@@ -37,6 +37,7 @@ from firestorm.runner import (
     run_scan,
     schedule,
 )
+from firestorm.trend import build_trend
 from tests.fixture import fixture
 
 CORPUS = {"lab": [{"name": "marker", "value": "firestorm-marker"}]}
@@ -823,6 +824,70 @@ class RepeatTests(FixtureCase):
         rows = run_scan(ScanConfig(self.url, interval=0), CORPUS)["rows"]
         self.assertTrue(all(row["attempts"] is None and row["attempts_agree"] is None for row in rows))
         self.assertTrue(csv_text(rows).splitlines()[0].endswith("response_group,attempts,attempts_agree,expectation"))
+
+
+class TrendTests(FixtureCase):
+    def runs(self, directory):
+        paths = []
+        for index, status in enumerate(("403", "499", "403"), 1):
+            path = str(Path(directory) / f"run{index}.csv")
+            self.cli("--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--csv", path,
+                     "--plain", "--table", "none", "--block-status", status)
+            paths.append(path)
+        return paths
+
+    def test_trend_lists_deliveries_that_changed_and_sends_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = self.runs(directory)
+            hits, report_json = len(self.server.hits), Path(directory) / "t.json"
+            code, out, err = self.cli("--trend", *paths, "--plain", "--json", str(report_json))
+            data = json.loads(report_json.read_text(encoding="utf-8"))
+            gate = self.cli("--trend", *paths, "--plain", "--fail-on-change")[0]
+            same = self.cli("--trend", paths[0], paths[0], "--plain", "--fail-on-change")
+        self.assertEqual((code, err, gate, same[0]), (0, "", 3, 0))
+        self.assertEqual(len(self.server.hits), hits)
+        self.assertIn("3 saved runs   ·   8 deliveries changed   ·   0 stayed the same", out)
+        self.assertIn("⚑403", out)
+        self.assertIn("?403", out)
+        self.assertIn("Every delivery kept its status and result", same[1])
+        self.assertEqual(len(data["changing_deliveries"]), 8)
+        self.assertEqual(data["changing_deliveries"][0]["transitions"], 2)
+        self.assertEqual([run["label"] for run in data["runs"]], ["run1.csv", "run2.csv", "run3.csv"])
+
+    def test_trend_marks_missing_deliveries_and_orders_by_transitions(self):
+        row = {"phase": "probe", "category": "c", "method": "GET+Query"}
+        first = [{**row, "name": "a", "status": 200, "result": "no_block_signal"}]
+        second = [{**row, "name": "a", "status": 403, "result": "ambiguous"},
+                  {**row, "name": "b", "status": 200, "result": "no_block_signal"}]
+        trend = build_trend([("1", first), ("2", second), ("3", first)])
+        self.assertEqual([(item["name"], item["transitions"]) for item in trend["flips"]], [("a", 2), ("b", 2)])
+        self.assertEqual(trend["flips"][1]["states"], [None, ("200", "no_block_signal"), None])
+        self.assertEqual(trend["stable"], 0)
+
+    def test_trend_argument_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = self.runs(directory)[:2]
+            self.assertEqual(self.cli("--trend", paths[0])[0], 2)
+            self.assertEqual(self.cli("--trend", *paths, "--url", self.url)[0], 2)
+            self.assertEqual(self.cli("--trend", *paths, "--html", "x.html")[0], 2)
+            self.assertEqual(self.cli("--trend", paths[0], "README.md", "--plain")[0], 2)
+            self.assertEqual(self.cli("--trend", *[paths[0]] * 21)[0], 2)
+
+
+class TimeLimitTests(FixtureCase):
+    def test_time_limit_stops_between_requests(self):
+        config = ScanConfig(self.url, interval=0.2, max_time=0.3)
+        result = run_scan(config, {"lab": [{"name": f"m{i}", "value": f"firestorm-{i}"} for i in range(6)]})
+        self.assertEqual(result["stop_reason"], "time_limit_reached")
+        self.assertLess(result["requests"], result["planned"])
+        self.assertLess(result["elapsed_seconds"], 1.5)
+        self.assertTrue(all(row["result"] != "skipped" for row in result["rows"]))
+
+    def test_generous_limit_completes_and_bad_values_are_rejected(self):
+        self.assertEqual(run_scan(ScanConfig(self.url, interval=0, max_time=60), CORPUS)["stop_reason"], "completed")
+        for value in ("0", "-1", "nan", "inf"):
+            with self.subTest(value=value):
+                self.assertEqual(self.cli("--url", self.url, "--max-time", value)[0], 2)
 
 
 class HtmlAndOfflineTests(FixtureCase):

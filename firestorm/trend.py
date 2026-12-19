@@ -1,0 +1,75 @@
+"""Line up several saved runs and show which deliveries did not stay the same.
+
+Offline only: it reads results CSVs and sends nothing. A delivery whose status or
+result differs between runs is listed with its state in every run. As everywhere in
+Firestorm, the cause of a difference is not inferred.
+"""
+
+import json
+from collections import Counter
+from pathlib import Path
+
+from .engine import VERSION
+from .history import _keyed, _text, is_notable
+
+MAX_RUNS = 20
+
+
+def build_trend(runs):
+    """``runs`` is ``[(label, rows), ...]`` in chronological order."""
+    summaries, keyed = [], []
+    for label, rows in runs:
+        probes = [row for row in rows if row.get("phase") != "baseline"]
+        summaries.append(
+            {
+                "label": label,
+                "probe_rows": len(probes),
+                "control_rows": len(rows) - len(probes),
+                "results": dict(Counter(row.get("result") for row in probes)),
+                "notable": sum(is_notable(row) for row in rows),
+            }
+        )
+        keyed.append({key: row for key, row in _keyed(probes).items()})
+    order = list(dict.fromkeys(key for run in keyed for key in run))
+    flips, stable = [], 0
+    for key in order:
+        states = [
+            None if key not in run else (_text(run[key].get("status")), _text(run[key].get("result")))
+            for run in keyed
+        ]
+        transitions = sum(a != b for a, b in zip(states, states[1:]))
+        if transitions:
+            flips.append(
+                {"category": key[1], "name": key[2], "method": key[3], "states": states, "transitions": transitions}
+            )
+        else:
+            stable += 1
+    flips.sort(key=lambda item: -item["transitions"])
+    return {"runs": summaries, "flips": flips, "stable": stable}
+
+
+def trend_json(trend):
+    report = {
+        "firestorm_version": VERSION,
+        "confirmation": "unconfirmed",
+        "source": "results_csv",
+        "runs": trend["runs"],
+        "stable_deliveries": trend["stable"],
+        "changing_deliveries": [
+            {
+                "category": item["category"],
+                "name": item["name"],
+                "method": item["method"],
+                "transitions": item["transitions"],
+                "states": [None if state is None else {"status": state[0], "result": state[1]} for state in item["states"]],
+            }
+            for item in trend["flips"]
+        ],
+    }
+    return json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+
+
+def run_labels(paths):
+    """Short, distinct labels for the files: the name, or the full path on a clash."""
+    names = [Path(path).name for path in paths]
+    return [name if names.count(name) == 1 else str(path) for name, path in zip(names, paths)]

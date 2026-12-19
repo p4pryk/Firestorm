@@ -14,7 +14,6 @@ from .expectations import describe, selector
 
 # Characters XML 1.0 cannot carry, even escaped.
 _INVALID = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
-STOPPED = {"rate_limited", "budget_reached", "cancelled"}
 ERRORS = {"transport_error", "server_error", "rate_limited"}
 
 
@@ -53,7 +52,7 @@ def junit_report(config, outcome, changes=None):
     bad = [row for row in rows if row.get("result") in ERRORS]
     if outcome.get("offline"):
         ET.SubElement(case, "skipped", message="rendered from a saved results CSV; nothing was sent")
-    elif bad or outcome["stop_reason"] in STOPPED:
+    elif bad or outcome["stop_reason"] == "rate_limited":
         detail = "\n".join(
             f"#{row.get('id')} {row.get('name')} {row.get('method')}: {row.get('result')}" for row in bad[:50]
         )

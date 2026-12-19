@@ -5,8 +5,10 @@ import fnmatch
 import json
 import math
 import sys
+from pathlib import Path
 
 from rich.console import Console
+from rich.text import Text
 
 # Preserve the small public helpers used by scripts and regression tests.
 from .engine import BODY_LIMIT as BODY_LIMIT
@@ -31,10 +33,12 @@ from .terminal_ui import (
     print_packs,
     print_plan,
     print_signal_reference,
+    print_trend,
     render_saved,
     report,
     run_terminal,
 )
+from .trend import MAX_RUNS, build_trend, run_labels, trend_json
 
 
 def print_report(results, csv_path=None):
@@ -54,7 +58,7 @@ DEMO_PATHS = {
 }
 
 # A shared file must not widen the scope or pull in further files on its own.
-PROFILE_FORBIDDEN = {"profile", "allow_remote", "help", "version"}
+PROFILE_FORBIDDEN = {"profile", "allow_remote", "help", "version", "trend"}
 
 
 def profile_arguments(parser, argv):
@@ -121,6 +125,9 @@ def parse_args(argv):
     parser.add_argument("--timeout", type=float, default=5)
     parser.add_argument("--interval", type=float, default=0.2, help="Minimum seconds between request starts")
     parser.add_argument("--max-requests", type=int, default=100)
+    parser.add_argument(
+        "--max-time", type=float, help="Stop starting new requests after this many seconds; default no limit"
+    )
     parser.add_argument("--category", action="append", help="Select a category; repeatable")
     parser.add_argument("--probe", action="append", help="Keep inputs whose name matches this glob; repeatable")
     parser.add_argument(
@@ -170,6 +177,12 @@ def parse_args(argv):
         action="store_true",
         help="Run a pack against the built-in loopback fixture; no target needed",
     )
+    parser.add_argument(
+        "--trend",
+        nargs="+",
+        metavar="CSV",
+        help="Line up 2-20 saved results CSVs, oldest first, and list deliveries that changed; sends nothing",
+    )
     parser.add_argument("--list-packs", action="store_true", help="Show the shipped packs and exit")
     parser.add_argument("--describe", action="store_true", help="Show every input of --pack and exit")
     parser.add_argument(
@@ -188,13 +201,21 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
         return args
+    if args.trend:
+        others = ("url", "host", "allow_remote", "demo", "dry_run", "from_csv", "compare", "expect", "html")
+        others += ("markdown", "junit", "save_terminal", "payloads_only", "extra_payloads")
+        if any(getattr(args, name) for name in others):
+            parser.error("--trend only reads saved CSVs; it accepts --json, --fail-on-change and --plain")
+        if not 2 <= len(args.trend) <= MAX_RUNS:
+            parser.error(f"--trend needs between 2 and {MAX_RUNS} results CSVs")
+        return args
     if args.from_csv:
         sending = ("url", "host", "allow_remote", "demo", "dry_run", "payloads_only", "extra_payloads")
         if any(getattr(args, name) for name in sending):
             parser.error("--from-csv sends nothing; do not combine it with a target, inputs or --dry-run")
         # Options that shape a live run would be silently ignored here; say so instead.
         live = ("category", "probe", "delivery", "block_status", "no_baseline", "pack", "repeat")
-        live += ("control_samples", "max_requests", "timeout", "interval", "port")
+        live += ("control_samples", "max_requests", "max_time", "timeout", "interval", "port")
         ignored = [name for name in live if getattr(args, name) != parser.get_default(name)]
         if ignored:
             names = ", ".join("--" + name.replace("_", "-") for name in ignored)
@@ -239,9 +260,10 @@ def parse_args(argv):
             or args.max_requests <= 0
             or not 1 <= args.control_samples <= 5
             or not 1 <= args.repeat <= 5
+            or (args.max_time is not None and not (math.isfinite(args.max_time) and args.max_time > 0))
         ):
             raise ValueError(
-                "timeout/budget must be positive, interval nonnegative, control samples and repeat 1-5; "
+                "timeout/budget/max-time must be positive, interval nonnegative, control samples and repeat 1-5; "
                 "values must be finite"
             )
         args.block_status = (
@@ -301,6 +323,20 @@ def run(args):
         console = Console(color_system=None if args.plain else "auto", highlight=False)
         describe_pack(console, args.pack, load_pack(args.pack))
         return 0
+    if args.trend:
+        try:
+            labels = run_labels(args.trend)
+            trend = build_trend([(label, load_results(path)) for label, path in zip(labels, args.trend)])
+            if args.json:
+                Path(args.json).write_text(trend_json(trend), encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"Input/output error: {exc}", file=sys.stderr)
+            return 2
+        console = Console(color_system=None if args.plain else "auto", highlight=False)
+        print_trend(console, trend)
+        if args.json:
+            console.print("[dim]JSON saved:[/]", Text(str(args.json)))
+        return 3 if args.fail_on_change and trend["flips"] else 0
     if args.from_csv:
         try:
             rows = load_results(args.from_csv)
@@ -371,6 +407,7 @@ def run(args):
             rules=load_ruleset(args.rules) if args.rules else None,
             only_deliveries=args.delivery,
             repeat=args.repeat,
+            max_time=args.max_time,
         )
         if args.dry_run:
             console = Console(color_system=None if args.plain else "auto", highlight=False)

@@ -7,6 +7,10 @@
   that matched no row are listed in every report; exit code 4. CSV column `expectation`.
 - Add `--repeat N`: send each probe delivery up to five times. CSV columns `attempts` and
   `attempts_agree`; a disagreement adds the `inconsistent` signal. Repeats share the budget.
+- Add `--trend CSV CSV ...`: line up 2-20 saved runs and list the deliveries whose status or
+  result changed, with their state in each run. Offline; `--json` and `--fail-on-change`.
+- Add `--max-time SECONDS`: a wall-clock limit for the whole run (stop reason
+  `time_limit_reached`).
 - Add `--junit PATH`: JUnit XML with one case per expectation rule, one per changed
   delivery and one for the run itself, for pipelines that display test reports.
 - HTML report: filter buttons (notable, all, per result, unmet expectations) that work

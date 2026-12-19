@@ -26,6 +26,7 @@ class ScanConfig:
     rules: object = None
     only_deliveries: object = None
     repeat: int = 1
+    max_time: float = None
 
 
 def neutral_fields(fields):
@@ -155,8 +156,13 @@ def run_scan(config, corpus, on_row=None, cancel=None):
             # Callbacks get the same minimized row that is exported: no body sample.
             on_row({key: value for key, value in row.items() if not key.startswith("_")}, client.count)
 
+    timed_out = []
+
     def done():
-        return cancel.is_set() or client.stopped or client.count >= client.max_requests
+        # The time limit is checked between requests; one in flight still ends by --timeout.
+        if config.max_time is not None and not timed_out and time.monotonic() - started >= config.max_time:
+            timed_out.append(True)
+        return bool(timed_out) or cancel.is_set() or client.stopped or client.count >= client.max_requests
 
     try:
         for category, payloads in corpus.items():
@@ -258,6 +264,8 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         if cancel.is_set()
         else "rate_limited"
         if client.stopped
+        else "time_limit_reached"
+        if timed_out and observed < expected
         # Ending exactly on the budget with nothing left unsent is a completed run.
         else "budget_reached"
         if client.count >= config.max_requests and observed < expected
