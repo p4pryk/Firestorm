@@ -149,9 +149,9 @@ def _sparkline(values):
     values = _buckets(values)
     if not values:
         return ""
-    low, high = min(values), max(values)
-    span = (high - low) or 1
-    return "".join(BLOCKS[1 + int((value - low) / span * (len(BLOCKS) - 2))] for value in values)
+    # Scale from zero so that 2 ms against 3 ms does not look like a spike.
+    high = max(values) or 1
+    return "".join(BLOCKS[1 + int(max(value, 0) / high * (len(BLOCKS) - 2))] for value in values)
 
 
 def _signal_badges(signals):
@@ -654,6 +654,28 @@ def _run_with_progress(console, config, corpus, total):
     ) as progress:
         task = progress.add_task("requests", total=total)
         return run_scan(config, corpus, on_row=lambda row, requests: progress.update(task, completed=requests))
+
+
+def print_getting_started(console):
+    """Shown when the command is run with no arguments. Sends nothing."""
+    steps = Table.grid(padding=(0, 2))
+    steps.add_column(no_wrap=True, style="bold " + EMBER)
+    steps.add_column()
+    for command, meaning in (
+        ("firestorm --demo", "Try it now against the built-in loopback fixture"),
+        ("firestorm --list-packs", "See the probe packs and how many requests each sends"),
+        ("firestorm --explain-signals", "What every signal in the report means"),
+        ("firestorm --url URL --dry-run", "Preview the exact requests for your lab; nothing is sent"),
+        ("firestorm --url URL", "Run the default pack against an authorized lab endpoint"),
+        ("firestorm --help", "Every option"),
+    ):
+        steps.add_row(command, Text(meaning, style="#aeb7c6"))
+    print_banner(console)
+    console.print(Panel(steps, border_style=SURFACE, title="GETTING STARTED", title_align="left", padding=(1, 2)))
+    console.print(
+        "[dim]Default scope is a literal loopback address. Use only labs you own or are authorized "
+        "to test.\nFrom a checkout, `python main.py` is the same command.[/]"
+    )
 
 
 def print_packs(console, packs, aliases):

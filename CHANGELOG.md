@@ -9,6 +9,11 @@
 - Report unusable and duplicate rows from `--payloads-only` and `--extra-payloads` on
   standard error instead of dropping them silently.
 - Add CSV column `response_group`; the Markdown report shows it for notable rows.
+- Add `--demo`: run a reviewed pack against a built-in loopback fixture, with no target
+  and no file output. The fixture now ships as `firestorm.fixture`; `tests.fixture` remains.
+- Running the command with no arguments prints a getting-started screen.
+- Shorten two signal labels in the report (`reflected`, `divergence`) and scale the
+  latency sparkline from zero, so near-equal timings no longer look like spikes.
 
 ## 3.7.0 — Unreleased
 

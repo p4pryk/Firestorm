@@ -75,10 +75,21 @@ python -m pip install .
 python -m unittest discover -v
 ```
 
-Start the canned-response fixture in one terminal:
+The fastest look is the built-in demo. It starts a loopback-only fixture inside the
+process, runs the demo pack against it and prints the full report; no target, second
+terminal or file output is involved:
 
 ```sh
-python -m tests.fixture --port 8765
+python main.py --demo                     # or: firestorm --demo
+python main.py --demo --pack research     # any reviewed pack against its local scenario
+```
+
+Running the command with no arguments prints a short getting-started screen.
+
+To keep a fixture running for your own experiments, start it in one terminal:
+
+```sh
+python -m firestorm.fixture --port 8765
 ```
 
 Run Firestorm in another:
@@ -410,6 +421,7 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--dry-run` | Print the planned requests and send nothing |
 | `--table` | `auto` (default: all rows up to 150, notable beyond), `all`, `notable` or `none` |
 | `--profile` | JSON file of option defaults; options on the command line win |
+| `--demo` | Run a pack against the built-in loopback fixture; no target is accepted |
 | `--list-packs`, `--describe` | Show the packs, or every input of `--pack`, and exit without networking |
 | `--explain-signals` | Show what each signal means, with `--rules` applied, and exit |
 | `--payloads-only` | Replace the selected pack with a local JSON/CSV/TXT/TSV file |
@@ -480,11 +492,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**118 test cases pass locally on Python 3.13.** The suite includes
+**123 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **54 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **59 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -508,20 +520,20 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 54 feature cases cover repeated controls and their budget, the stability-adjusted
+The 59 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
 bundled pack data, the `main.py` launcher) the signal reference, response groups, cache and transport-failure signals, import notes,
-and the live dashboard on a real pseudo-terminal, including Ctrl+C
+the built-in demo and getting-started screen, and the live dashboard on a real pseudo-terminal, including Ctrl+C
 restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,
 custom statuses, redirects, timeouts, pacing, rate-limit stops, delivery methods,
 body bounds, input metadata and CSV handling. All HTTP tests use the controlled
-[loopback fixture](tests/fixture.py); test inputs are never executed by that fixture.
+[loopback fixture](firestorm/fixture.py); test inputs are never executed by that fixture.
 
 CI runs on Python 3.10 and 3.14 with lint, dependency auditing and a source-tree
 secret scan. Tests exercise the real local fixture, neutral controls, rate-limit

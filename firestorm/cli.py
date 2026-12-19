@@ -17,6 +17,7 @@ from .engine import ProbeClient as ProbeClient
 from .engine import detect_blocked as detect_blocked
 from .engine import send_payload as send_payload
 from .engine import validate_target as validate_target
+from .fixture import fixture
 from .history import has_changes, load_previous
 from .packs import PACKS, load_pack
 from .payload_io import _audit_payloads, _load_extra_payloads_file, _merge_extra_payloads
@@ -25,6 +26,7 @@ from .rules import load_ruleset
 from .runner import ScanConfig
 from .terminal_ui import (
     describe_pack,
+    print_getting_started,
     print_packs,
     print_plan,
     print_signal_reference,
@@ -36,6 +38,18 @@ from .terminal_ui import (
 def print_report(results, csv_path=None):
     report(Console(), results, csv_path)
 
+
+# Fixture path that answers each pack with its intended local scenario.
+DEMO_PATHS = {
+    "demo": "",
+    "reflection": "marker",
+    "normalization": "normalization",
+    "boundaries": "boundary",
+    "json_parsing": "json-parser",
+    "xml_parsing": "xml-parser",
+    "parameter_pollution": "parameters",
+    "research": "research",
+}
 
 # A shared file must not widen the scope or pull in further files on its own.
 PROFILE_FORBIDDEN = {"profile", "allow_remote", "help", "version"}
@@ -120,6 +134,11 @@ def parse_args(argv):
     parser.add_argument("--rules", help="JSON file with extra denial phrases and signal thresholds")
     parser.add_argument("--compare", help="Earlier Firestorm CSV; report what changed since that run")
     parser.add_argument("--json", help="Also write a machine-readable JSON report to this path")
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run a pack against the built-in loopback fixture; no target needed",
+    )
     parser.add_argument("--list-packs", action="store_true", help="Show the shipped packs and exit")
     parser.add_argument("--describe", action="store_true", help="Show every input of --pack and exit")
     parser.add_argument(
@@ -138,6 +157,20 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
         return args
+    if args.demo:
+        if args.url or args.host or args.allow_remote:
+            parser.error("--demo uses the built-in loopback fixture; do not pass a target")
+        explicit = any(item == "--pack" or item.startswith("--pack=") for item in argv)
+        args.pack = args.pack if explicit else "demo"
+        if args.pack not in DEMO_PATHS:
+            parser.error("--demo supports these packs: " + ", ".join(DEMO_PATHS))
+        if not any(item == "--csv" or item.startswith("--csv=") for item in argv):
+            args.no_csv = True
+        if args.pack == "demo" and not args.block_status:
+            args.block_status = "418"
+        if not any(item == "--interval" or item.startswith("--interval=") for item in argv):
+            args.interval = 0.05
+        args.url = "http://127.0.0.1/"  # replaced by the fixture address at run time
     if args.url and args.host:
         parser.error("choose --url or --host")
     if not args.url and not args.host:
@@ -182,7 +215,21 @@ def parse_args(argv):
 
 
 def main(argv=None):
+    if (sys.argv[1:] if argv is None else list(argv)) == []:
+        print_getting_started(Console(highlight=False))
+        return 0
     args = parse_args(argv)
+    if args.demo:
+        with fixture() as (_, url):
+            args.url = url + DEMO_PATHS[args.pack]
+            code = run(args)
+        if args.pack == "demo" and code == 1:
+            print("The demo pack ends on HTTP 429 by design, so exit code 1 is expected.", file=sys.stderr)
+        return code
+    return run(args)
+
+
+def run(args):
     if args.audit_payloads:
         print(json.dumps(_audit_payloads(PAYLOADS), indent=2))
         return 0

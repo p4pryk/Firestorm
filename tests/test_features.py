@@ -515,6 +515,53 @@ class ImportNoteTests(FixtureCase):
         self.assertEqual((code, err), (0, ""))
 
 
+class DemoTests(FixtureCase):
+    def test_no_arguments_shows_getting_started_and_sends_nothing(self):
+        before = len(self.server.hits)
+        code, out, err = self.cli()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("GETTING STARTED", out)
+        self.assertIn("firestorm --demo", out)
+        self.assertEqual(len(self.server.hits), before)
+
+    def test_demo_runs_against_the_builtin_fixture_without_writing_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous = os.getcwd()
+            os.chdir(directory)
+            try:
+                code, out, err = self.cli("--demo", "--plain", "--interval", "0")
+                written = os.listdir(directory)
+            finally:
+                os.chdir(previous)
+        self.assertEqual(code, 1)
+        self.assertIn("RATE LIMITED", out)
+        self.assertIn("http://127.0.0.1:", out)
+        self.assertIn("exit code 1 is expected", err)
+        self.assertEqual(written, [])
+        # 418 is configured for the demo pack, so the custom status rows are block signals.
+        self.assertIn("configured status", out)
+
+    def test_demo_uses_the_matching_scenario_for_other_packs(self):
+        code, out, err = self.cli("--demo", "--pack", "boundaries", "--plain", "--interval", "0")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("/boundary", out)
+        self.assertIn("different status", out)
+
+    def test_demo_rejects_targets_and_unsupported_packs(self):
+        for extra in (["--url", self.url], ["--host", "127.0.0.1"], ["--allow-remote"], ["--pack", "legacy"]):
+            with self.subTest(extra=extra):
+                code, _, err = self.cli("--demo", *extra)
+                self.assertEqual(code, 2)
+                self.assertIn("--demo", err)
+
+    def test_fixture_module_entry_points(self):
+        import tests.fixture as shim
+        from firestorm import fixture as packaged
+
+        self.assertIs(shim.fixture, packaged.fixture)
+        self.assertTrue(callable(packaged.main))
+
+
 class ReferenceTests(FixtureCase):
     def test_every_signal_has_a_meaning(self):
         reference = rules.signal_reference()

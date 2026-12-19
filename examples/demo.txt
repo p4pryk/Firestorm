@@ -1,4 +1,4 @@
-$ python main.py --url http://127.0.0.1:44219/ --pack demo --block-status 418 --interval 0.05 --csv examples/demo-results.csv --save-terminal docs/images/terminal.svg
+$ python main.py --url http://127.0.0.1:41895/ --pack demo --block-status 418 --interval 0.05 --csv examples/demo-results.csv --save-terminal docs/images/terminal.svg
 ╭─ FIRESTORM / 3.8.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │                                         ______________  _____________________  ____  __  ___                                     │
@@ -8,7 +8,7 @@ $ python main.py --url http://127.0.0.1:44219/ --pack demo --block-status 418 --
 │                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
 │                                                                                                                                  │
 ╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
-Endpoint http://127.0.0.1:44219/
+Endpoint http://127.0.0.1:41895/
 Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
   RATE LIMITED   ·   25 requests   ·   1.21s
 Selected inputs or deliveries may remain untested.
@@ -24,17 +24,17 @@ Selected inputs or deliveries may remain untested.
 │  ⚑ block_signal    ████████████████████████████████████████████   6    27%  │ │      MIN       MEDIAN       P95         MAX      │
 │  · no_block_signal ████████████████████████████████████████████   6    27%  │ │      2ms         2ms        3ms         5ms      │
 │  ↪ redirect        ██████████████████████                         3    14%  │ │                                                  │
-│  ? ambiguous       ██████████████████████                         3    14%  │ │              ▃▃▁▁▃▃▁▁▃▁▃▃▁▃▁▁▃▃█▁▁▁              │
+│  ? ambiguous       ██████████████████████                         3    14%  │ │              ▃▃▅▃▅█▅▃▃▅▃▃▃▃▃▃▃▃▅▃▃▃              │
 │  ⨯ rate_limited    ███████▍                                       1     5%  │ │                                                  │
 │  ✖ server_error    ██████████████████████                         3    14%  │ ╰──────────────────────────────────────────────────╯
 │                                                                             │ ╭─ SIGNALS OBSERVED  (unconfirmed) ────────────────╮
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                                  │
-                                                                                │  ● body divergence                           19  │
+                                                                                │  ● divergence                                19  │
                                                                                 │  ● auth challenge                             3  │
                                                                                 │  ● denial phrase                              3  │
                                                                                 │  ● configured status                          3  │
                                                                                 │  ● redirect                                   3  │
-                                                                                │  ● input reflected                            3  │
+                                                                                │  ● reflected                                  3  │
                                                                                 │  ● server error                               3  │
                                                                                 │  ● vendor string                              3  │
                                                                                 │  ● rate limited                               1  │
@@ -69,31 +69,25 @@ Selected inputs or deliveries may remain untested.
    4   normal_response        POST+Form   ● 200   · no_block_signal   same sample  100%       A     —                               
    5   neutral control        POST+JSON   ● 200   · no_block_signal   neutral control         A     —                               
    6   normal_response        POST+JSON   ● 200   · no_block_signal   same sample  100%       A     —                               
-   7   ambiguous_denial       GET+Query   ◆ 403   ? ambiguous         different status  29%   B     auth challenge body divergence  
-   8   ambiguous_denial       POST+Form   ◆ 403   ? ambiguous         different status  29%   B     auth challenge body divergence  
-   9   ambiguous_denial       POST+JSON   ◆ 403   ? ambiguous         different status  29%   B     auth challenge body divergence  
-  10   body_denial_signal     GET+Query   ● 200   ⚑ block_signal      different sample  27%   C     denial phrase body divergence   
-  11   body_denial_signal     POST+Form   ● 200   ⚑ block_signal      different sample  27%   C     denial phrase body divergence   
-  12   body_denial_signal     POST+JSON   ● 200   ⚑ block_signal      different sample  27%   C     denial phrase body divergence   
-  13   custom_status_signal   GET+Query   ◆ 418   ⚑ block_signal      different status  40%   D     configured status body          
-                                                                                                    divergence                      
-  14   custom_status_signal   POST+Form   ◆ 418   ⚑ block_signal      different status  40%   D     configured status body          
-                                                                                                    divergence                      
-  15   custom_status_signal   POST+JSON   ◆ 418   ⚑ block_signal      different status  40%   D     configured status body          
-                                                                                                    divergence                      
-  16   unfollowed_redirect    GET+Query   ↪ 302   ↪ redirect          different status  9%    E     redirect input reflected body   
-                                                                                                    divergence                      
-  17   unfollowed_redirect    POST+Form   ↪ 302   ↪ redirect          different status  9%    E     redirect input reflected body   
-                                                                                                    divergence                      
-  18   unfollowed_redirect    POST+JSON   ↪ 302   ↪ redirect          different status  9%    E     redirect input reflected body   
-                                                                                                    divergence                      
-  19   server_error           GET+Query   ✖ 503   ✖ server_error      different status  13%   F     server error body divergence    
-  20   server_error           POST+Form   ✖ 503   ✖ server_error      different status  13%   F     server error body divergence    
-  21   server_error           POST+JSON   ✖ 503   ✖ server_error      different status  13%   F     server error body divergence    
-  22   vendor_name_only       GET+Query   ● 200   · no_block_signal   different sample  27%   G     vendor string body divergence   
-  23   vendor_name_only       POST+Form   ● 200   · no_block_signal   different sample  27%   G     vendor string body divergence   
-  24   vendor_name_only       POST+JSON   ● 200   · no_block_signal   different sample  27%   G     vendor string body divergence   
-  25   rate_limit_stop        GET+Query   ⨯ 429   ⨯ rate_limited      different status  14%   H     rate limited retry-after body   
+   7   ambiguous_denial       GET+Query   ◆ 403   ? ambiguous         different status  29%   B     auth challenge divergence       
+   8   ambiguous_denial       POST+Form   ◆ 403   ? ambiguous         different status  29%   B     auth challenge divergence       
+   9   ambiguous_denial       POST+JSON   ◆ 403   ? ambiguous         different status  29%   B     auth challenge divergence       
+  10   body_denial_signal     GET+Query   ● 200   ⚑ block_signal      different sample  27%   C     denial phrase divergence        
+  11   body_denial_signal     POST+Form   ● 200   ⚑ block_signal      different sample  27%   C     denial phrase divergence        
+  12   body_denial_signal     POST+JSON   ● 200   ⚑ block_signal      different sample  27%   C     denial phrase divergence        
+  13   custom_status_signal   GET+Query   ◆ 418   ⚑ block_signal      different status  40%   D     configured status divergence    
+  14   custom_status_signal   POST+Form   ◆ 418   ⚑ block_signal      different status  40%   D     configured status divergence    
+  15   custom_status_signal   POST+JSON   ◆ 418   ⚑ block_signal      different status  40%   D     configured status divergence    
+  16   unfollowed_redirect    GET+Query   ↪ 302   ↪ redirect          different status  9%    E     redirect reflected divergence   
+  17   unfollowed_redirect    POST+Form   ↪ 302   ↪ redirect          different status  9%    E     redirect reflected divergence   
+  18   unfollowed_redirect    POST+JSON   ↪ 302   ↪ redirect          different status  9%    E     redirect reflected divergence   
+  19   server_error           GET+Query   ✖ 503   ✖ server_error      different status  13%   F     server error divergence         
+  20   server_error           POST+Form   ✖ 503   ✖ server_error      different status  13%   F     server error divergence         
+  21   server_error           POST+JSON   ✖ 503   ✖ server_error      different status  13%   F     server error divergence         
+  22   vendor_name_only       GET+Query   ● 200   · no_block_signal   different sample  27%   G     vendor string divergence        
+  23   vendor_name_only       POST+Form   ● 200   · no_block_signal   different sample  27%   G     vendor string divergence        
+  24   vendor_name_only       POST+JSON   ● 200   · no_block_signal   different sample  27%   G     vendor string divergence        
+  25   rate_limit_stop        GET+Query   ⨯ 429   ⨯ rate_limited      different status  14%   H     rate limited retry-after        
                                                                                                     divergence                      
                                                                                                                                     
   HTTP ● 2xx  ↪ 3xx  ◆ 4xx  ⨯ 429  ✖ 5xx   RESULT ⚑ block signal  · no block signal  ? ambiguous  ⚡ transport error  ⊘ skipped
