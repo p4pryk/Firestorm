@@ -119,6 +119,8 @@ def load_json(handle, what):
         return json.load(handle)
     except RecursionError as exc:
         raise ValueError(f"{what}: JSON is nested too deeply") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{what}: invalid JSON: {exc}") from exc
 
 
 def _number(data, key, default, low, high):
