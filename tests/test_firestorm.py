@@ -204,11 +204,16 @@ class LocalHTTP(unittest.TestCase):
             self.assertEqual(rows[0]["result"], "skipped")
         self.assertEqual(self.client.count, 0)
 
-    def test_invalid_header_is_transport_error(self):
-        rows = main.send_payload(
-            self.client, self.url, "fixture", {"name": "bad", "value": "x\r\ny", "header_name": "X-Probe"}
-        )
-        self.assertEqual(rows[0]["result"], "transport_error")
+    def test_unsendable_header_is_skipped_without_a_request(self):
+        before = len(self.server.hits)
+        for value in ("x\r\ny", "zażółć-\u4e2d"):
+            rows = main.send_payload(
+                self.client, self.url, "fixture", {"name": "bad", "value": value, "header_name": "X-Probe"}
+            )
+            self.assertEqual(rows[0]["result"], "skipped")
+            self.assertIn("no request sent", rows[0]["reason"])
+        self.assertEqual(self.client.count, 0)
+        self.assertEqual(len(self.server.hits), before)
 
     def test_cli_and_csv_end_to_end(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,4 +1,4 @@
-$ python main.py --url http://127.0.0.1:41895/research --pack research --block-status 418 --interval 0.05 --csv examples/research-results.csv --save-terminal docs/images/research.svg
+$ python main.py --url http://127.0.0.1:42355/research --pack research --block-status 418 --interval 0.05 --csv examples/research-results.csv --save-terminal docs/images/research.svg
 ╭─ FIRESTORM / 3.8.0 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │                                         ______________  _____________________  ____  __  ___                                     │
@@ -8,14 +8,14 @@ $ python main.py --url http://127.0.0.1:41895/research --pack research --block-s
 │                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
 │                                                                                                                                  │
 ╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
-Endpoint http://127.0.0.1:41895/research
+Endpoint http://127.0.0.1:42355/research
 Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
-  COMPLETED   ·   26 requests   ·   1.26s
+  COMPLETED   ·   26 requests   ·   1.27s
 
 ╭─ RUN SUMMARY ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                  │
 │        PROBES               CONTROLS           BLOCK SIGNALS         DIVERGENCES           REFLECTED              ELAPSED        │
-│          18                     8                    0                    11                   16                  1.26s         │
+│          18                     8                    0                    11                   16                  1.27s         │
 │                                                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ OBSERVATION DISTRIBUTION ──────────────────────────────────────────────────╮ ╭─ LATENCY  /  PER-PROBE SPARKLINE ────────────────╮
@@ -23,7 +23,7 @@ Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share th
 │  · no_block_signal ████████████████████████████████████████████  16    89%  │ │      MIN       MEDIAN       P95         MAX      │
 │  ? ambiguous       █████▋                                         2    11%  │ │      2ms         2ms        3ms         3ms      │
 │                                                                             │ │                                                  │
-╰─────────────────────────────────────────────────────────────────────────────╯ │                ▅▅▅▅▅██▅█▅█▅▅▅▅▅▅▅                │
+╰─────────────────────────────────────────────────────────────────────────────╯ │                █▅▅███▅▅▅▅▅▅▅█▅▅█▅                │
                                                                                 │                                                  │
                                                                                 ╰──────────────────────────────────────────────────╯
                                                                                 ╭─ SIGNALS OBSERVED  (unconfirmed) ────────────────╮

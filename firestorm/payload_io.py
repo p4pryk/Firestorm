@@ -22,6 +22,15 @@ def _similarity_ratio(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
+def _text_field(value) -> str:
+    """Names and values must be text or plain numbers; null and containers are unusable."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return ""
+
+
 def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
     """Load extra payloads from a user-supplied file.
 
@@ -37,7 +46,7 @@ def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
 
     ext = os.path.splitext(path)[1].lower()
     if ext == ".json":
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
 
         out: Dict[str, List[Payload]] = {}
@@ -51,8 +60,7 @@ def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
                     if not isinstance(item, dict):
                         skipped[0] += 1
                         continue
-                    name = str(item.get("name", "")).strip()
-                    value = str(item.get("value", ""))
+                    name, value = _text_field(item.get("name")).strip(), _text_field(item.get("value"))
                     if not name or not value:
                         skipped[0] += 1
                         continue
@@ -65,8 +73,7 @@ def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
                     skipped[0] += 1
                     continue
                 category = str(item.get("category", "")).strip()
-                name = str(item.get("name", "")).strip()
-                value = str(item.get("value", ""))
+                name, value = _text_field(item.get("name")).strip(), _text_field(item.get("value"))
                 if not category or not name or not value:
                     skipped[0] += 1
                     continue
@@ -77,7 +84,7 @@ def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
 
     if ext == ".csv":
         out: Dict[str, List[Payload]] = {}
-        with open(path, "r", encoding="utf-8", newline="") as f:
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f)
             for row in reader:
                 category = (row.get("category") or "").strip()
@@ -91,15 +98,16 @@ def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
 
     if ext in {".txt", ".tsv"} or ext == "":
         out: Dict[str, List[Payload]] = {}
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             for line in f:
                 raw = line.strip("\n")
                 if not raw.strip() or raw.lstrip().startswith("#"):
                     continue
-                if "|" in raw:
-                    parts = raw.split("|", 2)
-                else:
+                # A tab-separated line may carry "|" inside its value.
+                if raw.count("\t") >= 2 or "|" not in raw:
                     parts = raw.split("\t", 2)
+                else:
+                    parts = raw.split("|", 2)
                 if len(parts) != 3:
                     skipped[0] += 1
                     continue
@@ -119,7 +127,10 @@ def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
 def _load_extra_payloads_file(path: str, stats: Dict[str, int] | None = None) -> Dict[str, List[Payload]]:
     """Load inputs from a file; ``stats["ignored"]`` counts rows that were unusable."""
     skipped = [0]
-    loaded = _load_rows(path, skipped)
+    try:
+        loaded = _load_rows(path, skipped)
+    except csv.Error as exc:
+        raise ValueError(f"cannot read {path}: {exc}") from exc
     if stats is not None:
         stats["ignored"] = stats.get("ignored", 0) + skipped[0]
     return loaded

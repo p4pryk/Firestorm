@@ -41,7 +41,8 @@ def neutral_delivery(kwargs):
             control[key] = neutral_fields(kwargs[key])
     if "headers" in kwargs:
         control["headers"] = {
-            key: value if key.lower() == "content-type" else CONTROL
+            # Keep only the Content-Type that a JSON/XML body delivery added itself.
+            key: value if key.lower() == "content-type" and "data" in kwargs else CONTROL
             for key, value in kwargs["headers"].items()
         }
         if "Cookie" in control["headers"]:
@@ -136,7 +137,8 @@ def run_scan(config, corpus, on_row=None, cancel=None):
         row["id"] = len(rows) + 1
         rows.append(row)
         if on_row:
-            on_row(row.copy(), client.count)
+            # Callbacks get the same minimized row that is exported: no body sample.
+            on_row({key: value for key, value in row.items() if not key.startswith("_")}, client.count)
 
     def done():
         return cancel.is_set() or client.stopped or client.count >= client.max_requests
@@ -176,7 +178,7 @@ def run_scan(config, corpus, on_row=None, cancel=None):
                                 record(sample)
                             samples[0]["_stability"] = stability
                             # Controls that disagree on status establish nothing.
-                            samples[0]["_unstable"] = stability == 0.0
+                            samples[0]["_unstable"] = len({sample["status"] for sample in samples}) > 1
                             controls[key] = samples[0]
                         baseline = controls[key]
                     if done():
@@ -210,22 +212,24 @@ def run_scan(config, corpus, on_row=None, cancel=None):
             for key in [key for key in row if key.startswith("_")]:
                 del row[key]
         assign_response_groups(rows)
+    planned = schedule(corpus, config.baseline, config.control_samples, config.only_deliveries)
+    expected = sum(step["phase"] == "probe" for step in planned)
+    observed = sum(row["phase"] == "probe" and row["method"] != "UNSUPPORTED" for row in rows)
     reason = (
         "cancelled"
         if cancel.is_set()
         else "rate_limited"
         if client.stopped
+        # Ending exactly on the budget with nothing left unsent is a completed run.
         else "budget_reached"
-        if client.count >= config.max_requests
+        if client.count >= config.max_requests and observed < expected
         else "completed"
     )
     return {
         "rows": rows,
         "requests": client.count,
         "stop_reason": reason,
-        "planned": planned_requests(
-            corpus, config.baseline, config.control_samples, config.only_deliveries
-        ),
+        "planned": len(planned),
         "elapsed_seconds": round(time.monotonic() - started, 2),
     }
 

@@ -332,7 +332,7 @@ def matrix_panel(probes):
     for method in methods:
         table.add_column(method, no_wrap=True)
     for category in categories:
-        line = [category]
+        line = [Text(category)]
         for method in methods:
             tally = cells.get((category, method))
             cell = Text()
@@ -358,6 +358,11 @@ def changes_panel(changes, limit=30):
         f"removed {len(changes['removed'])}   ·   unchanged {changes['unchanged']}",
         style="bold #e4e9f0",
     )
+    if changes.get("controls_unpaired"):
+        head.append(
+            f"\n{changes['controls_unpaired']} control rows have no counterpart and are not compared.",
+            style="#7b879a",
+        )
     table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
     table.add_column("PROBE", no_wrap=True, overflow="ellipsis", ratio=2)
     table.add_column("DELIVERY", no_wrap=True)
@@ -688,7 +693,7 @@ def print_packs(console, packs, aliases):
     for name, pack in packs.items():
         corpus = {name: pack["probes"]}
         table.add_row(
-            name, str(len(pack["probes"])), str(planned_requests(corpus)), pack.get("description", "")
+            Text(name), str(len(pack["probes"])), str(planned_requests(corpus)), Text(pack.get("description", ""))
         )
     table.add_section()
     for name, (corpus, note) in aliases.items():

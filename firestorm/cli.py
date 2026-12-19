@@ -67,6 +67,18 @@ def profile_arguments(parser, argv):
     if not isinstance(data, dict):
         raise ValueError("profile: expected a JSON object of option names")
     flags = {action.dest: action for action in parser._actions if action.option_strings}
+
+    def given(*options):
+        return any(item == option or item.startswith(option + "=") for item in argv for option in options)
+
+    # A target or CSV path typed on the command line replaces the profile's choice.
+    overridden = set()
+    if given("--url", "--host"):
+        overridden |= {"url", "host", "port"}
+    if given("--csv"):
+        overridden.add("no_csv")
+    if given("--no-csv"):
+        overridden.add("csv")
     extra = []
     for key, value in data.items():
         dest = str(key).lstrip("-").replace("-", "_")
@@ -77,7 +89,7 @@ def profile_arguments(parser, argv):
         if action.nargs == 0:
             if not isinstance(value, bool):
                 raise ValueError(f"profile: {key!r} must be true or false")
-            extra += [option] if value else []
+            extra += [option] if value and dest not in overridden else []
             continue
         values = value if isinstance(value, list) else [value]
         if isinstance(value, list) and not isinstance(action, argparse._AppendAction):
@@ -85,13 +97,16 @@ def profile_arguments(parser, argv):
         for item in values:
             if isinstance(item, (bool, dict, list)) or item is None:
                 raise ValueError(f"profile: {key!r} has an unsupported value")
-            extra.append(f"{option}={item}")
+            if dest not in overridden:
+                extra.append(f"{option}={item}")
     return extra
 
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(
-        prog="firestorm", description="Firestorm: HTTP observations, not exploit validation"
+        prog="firestorm",
+        description="Firestorm: HTTP observations, not exploit validation",
+        allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"firestorm {VERSION}")
     parser.add_argument("--url", help="Exact HTTP(S) lab endpoint (literal loopback by default)")

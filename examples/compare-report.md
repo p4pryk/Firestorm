@@ -3,9 +3,9 @@
 > **Unconfirmed.** HTTP status, denial text, reflection, header and baseline differences are
 > observations. No WAF block or exploit is confirmed, and there is no effectiveness score.
 
-- Endpoint: `http://127.0.0.1:41895/`
+- Endpoint: `http://127.0.0.1:42355/`
 - Stop reason: rate limited
-- Requests: 25 sent of 27 planned, 1.21s
+- Requests: 25 sent of 27 planned, 1.22s
 - Rows: 22 probe deliveries, 3 neutral controls
 
 ## Observations

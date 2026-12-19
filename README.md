@@ -218,8 +218,8 @@ No multipart fuzzing, raw HTTP desynchronization or shared-cache poisoning is ad
 | `ambiguous` | Other responses, including 401/403/406 and application validation errors. Attribution is unknown. |
 | `rate_limited` | HTTP 429; source unknown. The remaining run stops, without retries or evasion. |
 | `server_error` | HTTP 5xx; recorded as evidence, never dismissed as harmless. |
-| `transport_error` | No HTTP headers: timeout, connection, TLS, encoding or construction failure. |
-| `skipped` | Unsupported delivery, cancellation or exhausted budget. No request sent for this row. |
+| `transport_error` | No HTTP headers: timeout, connection or TLS failure. |
+| `skipped` | Unsupported delivery, input that cannot be encoded as HTTP, cancellation or exhausted budget. No request sent for this row. |
 
 Every row has `confirmation=unconfirmed`. Configuring `--block-status 403,418,444`
 adds **observed signal statuses**, not ground truth. 429, redirects and 5xx retain
@@ -371,6 +371,9 @@ python main.py --profile examples/profile.example.json --dry-run
 
 A profile cannot set `allow-remote` or name another profile: a remote target always needs
 `--allow-remote` typed on the command line. Unknown keys are rejected before any request.
+`--url` or `--host` on the command line replaces the profile's target, and `--csv` or
+`--no-csv` replaces its CSV choice. Any other switch a profile turns on (for example
+`plain`) stays on; remove it from the profile to turn it off.
 
 ## Plan and narrow a run
 
@@ -492,11 +495,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**123 test cases pass locally on Python 3.13.** The suite includes
+**135 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **59 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **71 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -520,14 +523,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 59 feature cases cover repeated controls and their budget, the stability-adjusted
+The 71 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
 bundled pack data, the `main.py` launcher) the signal reference, response groups, cache and transport-failure signals, import notes,
-the built-in demo and getting-started screen, and the live dashboard on a real pseudo-terminal, including Ctrl+C
+the built-in demo and getting-started screen, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
 restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,

@@ -66,6 +66,8 @@ LATENCY_FLOOR_MS = 300
 STABILITY_MARGIN = 0.05
 
 _TOKEN = re.compile(r"[A-Za-z0-9]{6,}")
+# Whole words only: "f5" must not match a colour such as #f5f5f5.
+_VENDOR = re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(hint) for hint in VENDOR_HINTS) + r")(?![a-z0-9])")
 
 
 @dataclass(frozen=True)
@@ -168,7 +170,8 @@ def signal_reference(ruleset=None):
     meanings = {
         "denial_phrase": f"One of {len(rules.denial_phrases)} denial phrases is in the sampled body. "
         "Application text or a reflected probe can match too.",
-        "configured_status": "The status is one you passed to --block-status.",
+        "configured_status": "The status is one you passed to --block-status. 429, 3xx and 5xx "
+        "keep their own result even when configured.",
         "reflected": "The probe's longest marker token (6+ characters) is in the sampled body.",
         "auth_challenge": "HTTP 401/403/406, or a WWW-Authenticate header.",
         "retry_after": "A Retry-After header is present.",
@@ -272,9 +275,10 @@ def classify(status_code, body, custom_block_status=None, *, headers=None, probe
     if token and token.lower() in lowered:
         signals.append(Signal("reflected", SIGNAL_LABELS["reflected"], f"echoed {token!r}"))
 
-    vendor = next((hint for hint in VENDOR_HINTS if hint in lowered), None)
+    vendor = _VENDOR.search(lowered)
     if vendor:
-        signals.append(Signal("vendor_string", SIGNAL_LABELS["vendor_string"], f"{vendor!r} (not a block)"))
+        detail = f"{vendor.group(0)!r} (not a block)"
+        signals.append(Signal("vendor_string", SIGNAL_LABELS["vendor_string"], detail))
 
     return result, reason, tuple(signals)
 

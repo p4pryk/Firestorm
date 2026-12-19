@@ -148,10 +148,22 @@ class ProbeClient:
             row.update(result="skipped", reason="cancelled before request")
             return row
         self.session.cookies.clear()
+        verb = "POST" if method.startswith("POST") else "GET"
+        try:
+            # Build the request before counting it: an input that cannot be encoded
+            # as HTTP never reaches the network and must not look like a failure.
+            self.session.prepare_request(requests.Request(verb, url, **kwargs))
+            for key, value in (kwargs.get("headers") or {}).items():
+                str(key).encode("latin-1")
+                if isinstance(value, str):
+                    value.encode("latin-1")
+        except (requests.RequestException, UnicodeError, ValueError, TypeError) as exc:
+            reason = f"input cannot be sent as HTTP ({type(exc).__name__}); no request sent"
+            row.update(result="skipped", reason=reason)
+            return row
         self.last_start = time.monotonic()
         self.count += 1
         try:
-            verb = "POST" if method.startswith("POST") else "GET"
             with self.session.request(
                 verb, url, timeout=self.timeout, stream=True, allow_redirects=False, **kwargs
             ) as response:
