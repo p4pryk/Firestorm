@@ -97,6 +97,9 @@ class ControlStabilityTests(FixtureCase):
         self.assertEqual(result["stop_reason"], "budget_reached")
 
 
+OUTCOME = {"stop_reason": "completed", "requests": 0, "planned": 0, "elapsed_seconds": 0.0}
+
+
 class RuleFileTests(FixtureCase):
     def write(self, directory, data):
         path = Path(directory) / "rules.json"
@@ -126,6 +129,48 @@ class RuleFileTests(FixtureCase):
         baseline = {"result": "no_block_signal", "elapsed_ms": 50}
         _, signals = rules.comparison_signals({"status": 200, "elapsed_ms": 120}, baseline, ruleset=ruleset)
         self.assertIn("latency_outlier", {signal.code for signal in signals})
+
+    def test_watch_phrases_add_a_named_signal_without_changing_the_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = {"watch_phrases": {"lab_page": ["Fixture Response"], "absent": ["never present"]}}
+            ruleset = rules.load_ruleset(self.write(directory, data))
+        plain = run_scan(ScanConfig(self.url, interval=0), CORPUS)["rows"]
+        watched = run_scan(ScanConfig(self.url, interval=0, rules=ruleset), CORPUS)["rows"]
+        self.assertEqual([row["result"] for row in plain], [row["result"] for row in watched])
+        self.assertTrue(all(row["signals"] == "watch_lab_page" for row in watched))
+        self.assertTrue(is_notable(watched[-1]))
+        self.assertEqual(rules.signal_label("watch_lab_page"), "watch: lab page")
+        codes = [code for code, _, _ in rules.signal_reference(ruleset)]
+        self.assertIn("watch_absent", codes)
+        page = html_report(ScanConfig(self.url, rules=ruleset), {**OUTCOME, "rows": watched}, None, ruleset)
+        self.assertIn('class="badge watch">watch: lab page', page)
+        self.assertIn("watch_phrases.lab_page", page)
+
+    def test_invalid_watch_phrases_are_rejected(self):
+        bad = (
+            {"watch_phrases": []},
+            {"watch_phrases": {"Bad Name": ["phrase"]}},
+            {"watch_phrases": {"x": ["phrase"]}},
+            {"watch_phrases": {"ok": []}},
+            {"watch_phrases": {"ok": ["abc"]}},
+            {"watch_phrases": {"ok": "phrase"}},
+            {"watch_phrases": {f"name{i}": ["phrase"] for i in range(11)}},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for data in bad:
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    rules.load_ruleset(self.write(directory, data))
+
+    def test_status_shift_needs_a_clean_control_and_is_not_a_change(self):
+        clean = {"status": 200, "result": "no_block_signal"}
+        codes = lambda row, base: {s.code for s in rules.comparison_signals(row, base)[1]}  # noqa: E731
+        self.assertIn("status_shift", codes({"status": 403}, clean))
+        self.assertNotIn("status_shift", codes({"status": 200}, clean))
+        self.assertNotIn("status_shift", codes({"status": None}, clean))
+        self.assertNotIn("status_shift", codes({"status": 200}, {"status": 403, "result": "ambiguous"}))
+        row = {"phase": "probe", "category": "c", "name": "n", "method": "GET+Query", "status": "403"}
+        before, after = {**row, "signals": "auth_challenge"}, {**row, "signals": "auth_challenge;status_shift"}
+        self.assertEqual(diff_runs([before], [after])["changed"], [])
 
     def test_invalid_rule_files_are_rejected(self):
         bad = [

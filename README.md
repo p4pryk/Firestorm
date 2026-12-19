@@ -252,6 +252,8 @@ phrase lists live in that one small, auditable file.
 | `auth_challenge` | HTTP 401/403/406, or a `WWW-Authenticate` header. Authentication, not necessarily filtering. |
 | `retry_after` / `rate_limit` | A `Retry-After` header, or HTTP 429. Source unknown. |
 | `redirect` | HTTP 3xx; `Location` noted, never followed. |
+| `status_shift` | The HTTP status differs from the neutral control's (e.g. `200 → 403`). Not reported when the control itself was denied or unstable. |
+| `watch_<name>` | A phrase you listed under `watch_phrases.<name>` in a rules file is in the sampled body. Informational; it never changes a result. |
 | `content_type_shift` | The response content-type family differs from the neutral control's (e.g. `html → json`). |
 | `body_divergence` | The sampled body is below a `0.90` similarity ratio against the neutral control. Dynamic content, reflection and validation all cause divergence. |
 | `latency_outlier` | A delivery ≥ 300 ms that is ≥ 3× its control's time. Timing, not attribution. |
@@ -272,6 +274,7 @@ echoes any input, and a reflected probe says little on its own.
 | `denial_phrases` | Up to 50 extra phrases (4–200 characters, matched case-insensitively) |
 | `replace_denial_phrases` | `true` uses only your phrases; default `false` adds them to the built-in list |
 | `divergence_ratio` | Similarity below this raises `body_divergence`; default `0.90` |
+| `watch_phrases` | Object of up to 10 names, each with 1–20 phrases. A match adds the signal `watch_<name>` (shown as "watch: name") and never changes a result. Use it for text you want to spot, such as a challenge or maintenance page |
 | `latency_factor`, `latency_floor_ms` | Both must be exceeded for `latency_outlier`; defaults `3` and `300` |
 
 Unknown keys and out-of-range values are rejected before any request is sent. A custom
@@ -523,11 +526,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**141 test cases pass locally on Python 3.13.** The suite includes
+**144 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **77 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **80 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -551,7 +554,7 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 77 feature cases cover repeated controls and their budget, the stability-adjusted
+The 80 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,

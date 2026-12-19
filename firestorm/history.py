@@ -15,7 +15,9 @@ from .runner import csv_safe
 
 COMPARED = ("status", "result", "comparison", "signals")
 # Timing is too noisy to treat as a change between two separate runs.
-VOLATILE_SIGNALS = {"latency_outlier"}
+# A status shift restates the status and baseline columns, which are compared directly;
+# leaving it out keeps a CSV from an older version comparable.
+VOLATILE_SIGNALS = {"latency_outlier", "status_shift"}
 MAX_PREVIOUS_ROWS = 100000
 
 

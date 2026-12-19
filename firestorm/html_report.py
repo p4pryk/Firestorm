@@ -10,7 +10,7 @@ from html import escape
 
 from .engine import RESULTS, VERSION
 from .history import is_notable
-from .rules import SIGNAL_LABELS, signal_reference
+from .rules import SIGNAL_LABELS, signal_label, signal_reference
 
 NOTABLE_LIMIT = 500
 ROW_LIMIT = 2000
@@ -36,10 +36,10 @@ COMPARISONS = {
 STYLE = """
 :root{color-scheme:dark;--bg:#12161c;--panel:#1a2029;--line:#2c3644;--text:#e4e9f0;--soft:#aeb7c6;
 --dim:#7b879a;--ember:#ff825b;--amber:#f7b955;--slate:#8aa0bd;--violet:#a69af8;--teal:#6fd3c3;
---red:#f26d5b;--sand:#d1a35f}
+--red:#f26d5b;--sand:#d1a35f;--pink:#e58fb1}
 @media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f5f6f8;--panel:#fff;--line:#d9dee6;
 --text:#1b222c;--soft:#3f4a5a;--dim:#647084;--ember:#c8481f;--amber:#9a6400;--slate:#4b6283;
---violet:#5b4bc4;--teal:#12796b;--red:#c0392b;--sand:#8a6420}}
+--violet:#5b4bc4;--teal:#12796b;--red:#c0392b;--sand:#8a6420;--pink:#a8326a}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);
 font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -80,7 +80,8 @@ border-radius:9px;font-size:12px;white-space:nowrap}
 .dim{color:var(--dim)}.soft{color:var(--soft)}
 .block_signal,.denial_phrase,.configured_status{color:var(--amber)}
 .no_block_signal{color:var(--slate)}
-.redirect,.body_divergence,.content_type_shift{color:var(--violet)}
+.redirect,.body_divergence,.content_type_shift,.status_shift{color:var(--violet)}
+.watch{color:var(--pink)}
 .ambiguous,.auth_challenge,.retry_after{color:var(--sand)}
 .rate_limited,.server_error,.transport_error,.rate_limit,.timeout,.connection_reset,
 .connection_failed,.tls_error{color:var(--red)}
@@ -100,6 +101,8 @@ def _e(value, empty="—"):
 
 def _css(code):
     """A class name only when the value is one this module styles."""
+    if str(code).startswith("watch_"):
+        return "watch"
     return code if code in RESULTS or code in SIGNAL_LABELS else "dim"
 
 
@@ -109,7 +112,7 @@ def _codes(row):
 
 def _badges(codes):
     return "".join(
-        f'<span class="badge {_css(code)}">{_e(SIGNAL_LABELS.get(code, code))}</span>' for code in codes
+        f'<span class="badge {_css(code)}">{_e(signal_label(code))}</span>' for code in codes
     )
 
 
@@ -267,7 +270,7 @@ def html_report(config, outcome, changes=None, ruleset=None):
             f"<li>Elapsed <b>{outcome['elapsed_seconds']:.2f}s</b></li>"
         )
     signal_lines = [
-        f'<tr><td><span class="badge {_css(code)}">{_e(SIGNAL_LABELS.get(code, code))}</span></td>'
+        f'<tr><td><span class="badge {_css(code)}">{_e(signal_label(code))}</span></td>'
         f'<td class="n">{count}</td><td class="soft">{_e(meanings.get(code), "")}</td></tr>'
         for code, count in signals.most_common()
     ]

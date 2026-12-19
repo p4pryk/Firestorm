@@ -25,7 +25,7 @@ from rich.text import Text
 from .engine import VERSION, deliveries
 from .history import diff_runs, is_notable, json_report, markdown_report
 from .html_report import html_report
-from .rules import SIGNAL_LABELS, signal_reference
+from .rules import signal_label, signal_reference
 from .runner import ScanConfig, csv_text, planned_requests, run_scan, schedule
 
 # Ember-on-slate palette. Hue AND glyph both carry meaning so the observation is
@@ -66,6 +66,7 @@ SIGNAL_STYLE = {
     "reflected": "#6fd3c3",
     "body_divergence": "#a69af8",
     "content_type_shift": "#a69af8",
+    "status_shift": "#a69af8",
     "latency_outlier": "#f29e4c",
     "auth_challenge": "#d1a35f",
     "retry_after": "#d1a35f",
@@ -79,6 +80,12 @@ SIGNAL_STYLE = {
     "rate_limit": "#f26d5b",
     "server_error": "#f26d5b",
 }
+
+
+def _signal_style(code):
+    return SIGNAL_STYLE.get(code, "#e58fb1" if code.startswith("watch_") else "#7b879a")
+
+
 EMBER = "#ff825b"
 SURFACE = "#384352"
 BLOCKS = " ▁▂▃▄▅▆▇█"
@@ -160,7 +167,7 @@ def _signal_badges(signals):
     for code in [part for part in (signals or "").split(";") if part]:
         if len(text):
             text.append(" ")
-        text.append(f"{SIGNAL_LABELS.get(code, code)}", style=SIGNAL_STYLE.get(code, "#7b879a"))
+        text.append(f"{signal_label(code)}", style=_signal_style(code))
     return text if len(text) else Text("—", style="#55606f")
 
 
@@ -262,7 +269,7 @@ def signals_panel(rows):
     grid.add_column(justify="right", no_wrap=True)
     for code, count in tally.most_common():
         grid.add_row(
-            Text(f"● {SIGNAL_LABELS.get(code, code)}", style=SIGNAL_STYLE.get(code, "#7b879a")),
+            Text(f"● {signal_label(code)}", style=_signal_style(code)),
             Text(str(count), style="#c6cedb"),
         )
     return Panel(
@@ -382,9 +389,9 @@ def changes_panel(changes, limit=30):
             if name == "signals":
                 old, new = set(filter(None, before.split(";"))), set(filter(None, after.split(";")))
                 for code in sorted(new - old):
-                    change.append(f"+{SIGNAL_LABELS.get(code, code)} ", style=SIGNAL_STYLE.get(code, "#7b879a"))
+                    change.append(f"+{signal_label(code)} ", style=_signal_style(code))
                 for code in sorted(old - new):
-                    change.append(f"−{SIGNAL_LABELS.get(code, code)} ", style="#7b879a")
+                    change.append(f"−{signal_label(code)} ", style="#7b879a")
                 change.rstrip()
                 continue
             change.append(f"{name} ", style="#7b879a")
@@ -492,7 +499,7 @@ def print_signal_reference(console, ruleset=None):
     table.add_column("CSV CODE", no_wrap=True, style="#aeb7c6")
     table.add_column("WHAT WAS OBSERVED", ratio=1)
     for code, label, meaning in signal_reference(ruleset):
-        table.add_row(Text(f"● {label}", style=SIGNAL_STYLE.get(code, "#7b879a")), code, meaning)
+        table.add_row(Text(f"● {label}", style=_signal_style(code)), code, meaning)
     print_banner(console)
     console.print(table)
     console.print(boundary_panel())
