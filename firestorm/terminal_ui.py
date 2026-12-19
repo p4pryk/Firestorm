@@ -650,6 +650,9 @@ class LiveDashboard:
         self.config = config
         self.counts = Counter()
         self.feed = deque(maxlen=12)
+        self.signals = Counter()
+        self.latency = deque(maxlen=SPARK_WIDTH)
+        self.differing = self.compared = 0
         self.requests = 0
         self.progress = Progress(
             SpinnerColumn(style=EMBER),
@@ -670,7 +673,8 @@ class LiveDashboard:
             Layout(name="body"),
             Layout(name="progress", size=3),
         )
-        layout["body"].split_row(Layout(name="counters", ratio=2), Layout(name="feed", ratio=3))
+        layout["body"].split_row(Layout(name="side", ratio=2), Layout(name="feed", ratio=3))
+        layout["side"].split_column(Layout(name="counters", size=len(COLORS) + 4), Layout(name="signals"))
         return layout
 
     def _counters_panel(self):
@@ -683,6 +687,21 @@ class LiveDashboard:
                 Text(str(self.counts.get(key, 0)), style="bold #e4e9f0"),
             )
         return Panel(grid, border_style=SURFACE, title="OBSERVATIONS", title_align="left", padding=(1, 2))
+
+    def _signals_panel(self):
+        grid = Table.grid(expand=True, padding=(0, 1))
+        grid.add_column(no_wrap=True, overflow="ellipsis", ratio=1)
+        grid.add_column(justify="right", no_wrap=True)
+        grid.add_row(
+            Text("differs from control", style="#c6cedb"),
+            Text(f"{self.differing}/{self.compared}", style="bold #e4e9f0"),
+        )
+        if self.latency:
+            # First, so a short terminal that clips the panel still shows it.
+            grid.add_row(Text(_sparkline(list(self.latency)), style=EMBER), Text(f"{self.latency[-1]:g}ms", style="#7b879a"))
+        for code, count in self.signals.most_common(6):
+            grid.add_row(Text(f"● {signal_label(code)}", style=_signal_style(code)), Text(str(count), style="#c6cedb"))
+        return Panel(grid, border_style=SURFACE, title="SIGNALS · LATENCY", title_align="left", padding=(1, 2))
 
     def _feed_panel(self):
         table = Table.grid(expand=True, padding=(0, 1))
@@ -707,6 +726,7 @@ class LiveDashboard:
     def _render(self):
         self.layout["header"].update(banner_panel(self.console.width))
         self.layout["counters"].update(self._counters_panel())
+        self.layout["signals"].update(self._signals_panel())
         self.layout["feed"].update(self._feed_panel())
         self.layout["progress"].update(
             Panel(self.progress, border_style=SURFACE, padding=(0, 2))
@@ -718,6 +738,14 @@ class LiveDashboard:
         if row.get("result"):
             self.counts[row["result"]] += 1
         self.feed.append(row)
+        if row.get("phase") != "baseline":
+            self.signals.update(code for code in (row.get("signals") or "").split(";") if code)
+            if row.get("comparison") in {"same_sample", "different_sample"}:
+                self.compared += 1
+                self.differing += row["comparison"] == "different_sample"
+            if isinstance(row.get("elapsed_ms"), (int, float)):
+                self.latency.append(row["elapsed_ms"])
+        # Repeats are sent before their row is reported, so the count can jump.
         self.progress.update(self.task, completed=requests)
 
 

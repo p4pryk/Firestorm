@@ -953,6 +953,27 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(run.stdout.split("\n")[:2], ["--table", "notable none"])
 
 
+class DashboardStateTests(FixtureCase):
+    def test_dashboard_tracks_signals_latency_and_differences(self):
+        from rich.console import Console
+
+        from firestorm.terminal_ui import LiveDashboard
+
+        console = Console(width=110, height=40, force_terminal=True, color_system=None, file=io.StringIO())
+        config = ScanConfig(self.url + "deny", interval=0, block_status={403})
+        dashboard = LiveDashboard(console, config, 6)
+        run_scan(ScanConfig(self.url, interval=0), CORPUS, on_row=dashboard.update)
+        run_scan(ScanConfig(self.url + "echo", interval=0), CORPUS, on_row=dashboard.update)
+        console.print(dashboard._render())
+        frame = console.file.getvalue()
+        self.assertEqual((dashboard.compared, dashboard.differing), (6, 3))
+        self.assertEqual(dashboard.signals["reflected"], 3)
+        self.assertEqual(len(dashboard.latency), 6)
+        self.assertIn("differs from control", frame)
+        self.assertIn("3/6", frame)
+        self.assertIn("● reflected", frame)
+
+
 class TimeLimitTests(FixtureCase):
     def test_time_limit_stops_between_requests(self):
         config = ScanConfig(self.url, interval=0.2, max_time=0.3)
