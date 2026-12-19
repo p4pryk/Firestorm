@@ -24,8 +24,9 @@ from rich.text import Text
 
 from .engine import VERSION, deliveries
 from .history import diff_runs, is_notable, json_report, markdown_report
+from .html_report import html_report
 from .rules import SIGNAL_LABELS, signal_reference
-from .runner import csv_text, planned_requests, run_scan, schedule
+from .runner import ScanConfig, csv_text, planned_requests, run_scan, schedule
 
 # Ember-on-slate palette. Hue AND glyph both carry meaning so the observation is
 # legible without color (--plain) and for colour-vision-deficient readers.
@@ -672,6 +673,8 @@ def print_getting_started(console):
         ("firestorm --explain-signals", "What every signal in the report means"),
         ("firestorm --url URL --dry-run", "Preview the exact requests for your lab; nothing is sent"),
         ("firestorm --url URL", "Run the default pack against an authorized lab endpoint"),
+        ("firestorm --url URL --html report.html", "Also write a self-contained HTML report to share"),
+        ("firestorm --from-csv RUN.csv --compare OLD.csv", "Compare two saved runs; nothing is sent"),
         ("firestorm --help", "Every option"),
     ):
         steps.add_row(command, Text(meaning, style="#aeb7c6"))
@@ -777,6 +780,7 @@ def run_terminal(
     json_path=None,
     table="all",
     markdown_path=None,
+    html_path=None,
 ):
     # Record only when an SVG was asked for; dashboard frames are never recorded.
     console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
@@ -808,11 +812,55 @@ def run_terminal(
     if outcome["stop_reason"] != "completed":
         console.print("[dim]Selected inputs or deliveries may remain untested.[/]")
     console.print()
+    return _finish(
+        console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
+    )
+
+
+def render_saved(
+    rows,
+    source,
+    csv_path=None,
+    plain=False,
+    screenshot=None,
+    previous=None,
+    json_path=None,
+    table="all",
+    markdown_path=None,
+    html_path=None,
+    ruleset=None,
+):
+    """Render a saved results CSV again. Nothing is sent."""
+    console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
+    config = ScanConfig(f"not recorded (rendered from {Path(source).name})", rules=ruleset)
+    outcome = {
+        "rows": rows,
+        "stop_reason": "rendered_from_csv",
+        "requests": 0,
+        "planned": 0,
+        "elapsed_seconds": None,
+        "offline": True,
+    }
+    print_banner(console)
+    console.print("[bold]Source[/]", Text(str(source)))
+    console.print(Text(f"  SAVED RESULTS   ·   {len(rows)} rows   ·   nothing sent", style="bold #f7b955"))
+    console.print()
+    return _finish(
+        console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
+    )
+
+
+def _finish(
+    console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
+):
     changes = diff_runs(previous, outcome["rows"]) if previous is not None else None
     outcome["changes"] = changes
     report(
         console, outcome["rows"], csv_path, elapsed=outcome["elapsed_seconds"], changes=changes, table=table
     )
+    if html_path:
+        Path(html_path).write_text(html_report(config, outcome, changes, config.rules), encoding="utf-8")
+        console.print("[dim]HTML report saved:[/]", Text(str(html_path)))
     if markdown_path:
         Path(markdown_path).write_text(markdown_report(config, outcome, changes), encoding="utf-8")
         console.print("[dim]Markdown saved:[/]", Text(str(markdown_path)))

@@ -7,9 +7,10 @@ nondeterminism can all produce the same difference.
 
 import csv
 import json
+import math
 from collections import Counter
 
-from .engine import FIELDS, VERSION
+from .engine import FIELDS, RESULTS, VERSION
 from .runner import csv_safe
 
 COMPARED = ("status", "result", "comparison", "signals")
@@ -54,6 +55,47 @@ def _read_previous(path):
                 raise ValueError("comparison file has too many rows")
             rows.append(row)
     return rows
+
+
+_INTEGERS = ("id", "status", "body_bytes_sampled", "baseline_status")
+_FLOATS = ("elapsed_ms", "similarity", "control_stability")
+
+
+def load_results(path):
+    """Read a Firestorm results CSV back into typed rows, to render it again offline."""
+    rows = load_previous(path)
+    for number, row in enumerate(rows, 2):
+        for key, value in list(row.items()):
+            row[key] = None if value in ("", None) or key is None else value
+        try:
+            for key in _INTEGERS:
+                if row.get(key) is not None:
+                    row[key] = int(row[key])
+            for key in _FLOATS:
+                if row.get(key) is not None:
+                    # Keep whole numbers whole, so a re-exported CSV is identical.
+                    row[key] = int(row[key]) if row[key].lstrip("-").isdigit() else float(row[key])
+        except ValueError as exc:
+            raise ValueError(f"results file line {number}: a numeric column is not a number") from exc
+        if any(isinstance(row.get(key), float) and not math.isfinite(row[key]) for key in _FLOATS):
+            raise ValueError(f"results file line {number}: a numeric column is not finite")
+        row["body_truncated"] = str(row.get("body_truncated")).lower() == "true"
+        row["phase"] = row.get("phase") or "probe"
+        if row.get("result") not in RESULTS or row["phase"] not in {"probe", "baseline"}:
+            raise ValueError(f"results file line {number}: unknown result or phase")
+    if not rows:
+        raise ValueError("results file has no rows")
+    return rows
+
+
+def _run_lines(outcome):
+    if outcome.get("offline"):
+        return ["- Source: a saved results CSV; nothing was sent"]
+    return [
+        f"- Stop reason: {outcome['stop_reason'].replace('_', ' ')}",
+        f"- Requests: {outcome['requests']} sent of {outcome['planned']} planned, "
+        f"{outcome['elapsed_seconds']:.2f}s",
+    ]
 
 
 def diff_runs(previous, current):
@@ -132,9 +174,7 @@ def markdown_report(config, outcome, changes=None, limit=200):
         "> observations. No WAF block or exploit is confirmed, and there is no effectiveness score.",
         "",
         f"- Endpoint: `{str(config.url).replace('`', '')}`",
-        f"- Stop reason: {outcome['stop_reason'].replace('_', ' ')}",
-        f"- Requests: {outcome['requests']} sent of {outcome['planned']} planned, "
-        f"{outcome['elapsed_seconds']:.2f}s",
+        *_run_lines(outcome),
         f"- Rows: {len(probes)} probe deliveries, {len(rows) - len(probes)} neutral controls",
         "",
         "## Observations",
@@ -202,6 +242,7 @@ def json_report(config, outcome, changes=None):
         "firestorm_version": VERSION,
         "endpoint": config.url,
         "confirmation": "unconfirmed",
+        "source": "results_csv" if outcome.get("offline") else "live_run",
         "stop_reason": outcome["stop_reason"],
         "requests": outcome["requests"],
         "planned": outcome["planned"],

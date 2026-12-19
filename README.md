@@ -55,6 +55,16 @@ reports the difference and does not guess its cause.
 [Terminal SVG](docs/images/compare.svg) · [Transcript](examples/compare-demo.txt) ·
 [Markdown report](examples/compare-report.md)
 
+### HTML report: one file to share
+
+![Firestorm HTML report in a browser: summary cards, observation distribution, signal meanings, coverage matrix and response groups](docs/images/html-report.png)
+
+`--html report.html` writes the same run as one self-contained page for a ticket or a
+review. It has no scripts and loads nothing from the network, follows the reader's light
+or dark preference, and prints cleanly.
+[Full-size screenshot](docs/images/html-report.png) ·
+[HTML file](examples/compare-report.html)
+
 All screenshots show real local fixture runs. The PNGs were rasterized from the
 actual terminal SVG recordings, not assembled as mockups. See the quick start below
 to reproduce them.
@@ -346,8 +356,25 @@ rule, an application deploy, a cache or ordinary nondeterminism caused it.
 
 `--json PATH` writes the same minimized rows as the CSV together with result and signal
 counts and, with `--compare`, the change list. `--markdown PATH` writes a summary for a
-ticket or review: counts, changes and the notable rows. Neither includes response bodies
+ticket or review: counts, changes and the notable rows. `--html PATH` writes a
+self-contained page with the summary, signal meanings, coverage matrix, response groups,
+changes and every row. Its content security policy allows only its own stylesheet: no
+scripts, images, fonts or network requests. None of the three includes response bodies
 or input values.
+
+### Render a saved run again
+
+`--from-csv FILE` rebuilds the report from a results CSV and sends nothing, so it needs no
+target. Use it to compare two saved runs, or to produce an HTML or Markdown report later
+or on another machine:
+
+```sh
+python main.py --from-csv after.csv --compare before.csv --html report.html --fail-on-change
+```
+
+The endpoint, stop reason and total time are not stored in the CSV, so an offline report
+shows them as not recorded. Exit codes are 0, 2 for an unreadable file, and 3 with
+`--fail-on-change`; exit 1 is reserved for live runs. `--csv` is written only when given.
 
 `--fail-on-change` turns the comparison into a check for a pipeline: the run exits **3**
 when any delivery changed, appeared or disappeared. Exit 1 (a 429, transport or server
@@ -418,7 +445,8 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--control-samples` | Send each neutral control 1–5 times and record its stability; default 1 |
 | `--rules` | JSON file with extra denial phrases and signal thresholds |
 | `--compare` | Earlier Firestorm CSV; report what changed since that run |
-| `--json`, `--markdown` | Also write a JSON report or a Markdown summary |
+| `--json`, `--markdown`, `--html` | Also write a JSON report, a Markdown summary or a self-contained HTML report |
+| `--from-csv` | Render a saved results CSV again; sends nothing and needs no target |
 | `--fail-on-change` | With `--compare`: exit 3 if anything changed |
 | `--probe`, `--delivery` | Repeatable filters by input-name glob and delivery method |
 | `--dry-run` | Print the planned requests and send nothing |
@@ -495,11 +523,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**135 test cases pass locally on Python 3.13.** The suite includes
+**141 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **71 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **77 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -523,14 +551,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 71 feature cases cover repeated controls and their budget, the stability-adjusted
+The 77 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
 bundled pack data, the `main.py` launcher) the signal reference, response groups, cache and transport-failure signals, import notes,
-the built-in demo and getting-started screen, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
+the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
 restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,

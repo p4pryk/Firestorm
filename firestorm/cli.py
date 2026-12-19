@@ -18,7 +18,7 @@ from .engine import detect_blocked as detect_blocked
 from .engine import send_payload as send_payload
 from .engine import validate_target as validate_target
 from .fixture import fixture
-from .history import has_changes, load_previous
+from .history import has_changes, load_previous, load_results
 from .packs import PACKS, load_pack
 from .payload_io import _audit_payloads, _load_extra_payloads_file, _merge_extra_payloads
 from .payloads import PAYLOADS
@@ -30,6 +30,7 @@ from .terminal_ui import (
     print_packs,
     print_plan,
     print_signal_reference,
+    render_saved,
     report,
     run_terminal,
 )
@@ -132,6 +133,10 @@ def parse_args(argv):
         help="Evidence rows to print; the CSV always has every row",
     )
     parser.add_argument("--markdown", help="Also write a Markdown summary to this path")
+    parser.add_argument("--html", help="Also write a self-contained HTML report to this path")
+    parser.add_argument(
+        "--from-csv", help="Render a saved results CSV again (with --compare, --html ...); sends nothing"
+    )
     parser.add_argument(
         "--fail-on-change", action="store_true", help="With --compare: exit 3 if anything changed"
     )
@@ -171,6 +176,15 @@ def parse_args(argv):
         parser.error(str(exc))
     args = parser.parse_args(argv)
     if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
+        return args
+    if args.from_csv:
+        sending = ("url", "host", "allow_remote", "demo", "dry_run", "payloads_only", "extra_payloads")
+        if any(getattr(args, name) for name in sending):
+            parser.error("--from-csv sends nothing; do not combine it with a target, inputs or --dry-run")
+        if args.fail_on_change and not args.compare:
+            parser.error("--fail-on-change needs --compare")
+        if not any(item == "--csv" or item.startswith("--csv=") for item in argv):
+            args.no_csv = True
         return args
     if args.demo:
         if args.url or args.host or args.allow_remote:
@@ -268,6 +282,27 @@ def run(args):
         console = Console(color_system=None if args.plain else "auto", highlight=False)
         describe_pack(console, args.pack, load_pack(args.pack))
         return 0
+    if args.from_csv:
+        try:
+            rows = load_results(args.from_csv)
+            previous = load_previous(args.compare) if args.compare else None
+            outcome = render_saved(
+                rows,
+                args.from_csv,
+                None if args.no_csv else args.csv,
+                args.plain,
+                args.save_terminal,
+                previous=previous,
+                json_path=args.json,
+                table=args.table,
+                markdown_path=args.markdown,
+                html_path=args.html,
+                ruleset=load_ruleset(args.rules) if args.rules else None,
+            )
+        except (OSError, ValueError) as exc:
+            print(f"Input/output error: {exc}", file=sys.stderr)
+            return 2
+        return 3 if args.fail_on_change and has_changes(outcome["changes"]) else 0
     try:
         notes = []
         if args.payloads_only:
@@ -332,6 +367,7 @@ def run(args):
             json_path=args.json,
             table=args.table,
             markdown_path=args.markdown,
+            html_path=args.html,
         )
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)

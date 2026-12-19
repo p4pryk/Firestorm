@@ -18,6 +18,7 @@ import main
 from firestorm import rules
 from firestorm.engine import transport_signal
 from firestorm.history import diff_runs, is_notable, json_report, load_previous, markdown_report
+from firestorm.html_report import html_report
 from firestorm.runner import (
     ScanConfig,
     assign_response_groups,
@@ -635,6 +636,96 @@ class ReviewRegressionTests(FixtureCase):
         changes = diff_runs(previous, second)
         self.assertEqual((changes["changed"], changes["added"], changes["removed"]), ([], [], []))
         self.assertEqual(changes["controls_unpaired"], 3)
+
+
+class HtmlAndOfflineTests(FixtureCase):
+    def demo_run(self, directory, name, *extra):
+        path = str(Path(directory) / name)
+        self.cli("--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--csv", path,
+                 "--plain", "--table", "none", *extra)
+        return path
+
+    def test_html_report_is_self_contained_and_escaped(self):
+        name = '<script>alert(1)</script>"><img src=x onerror=1>'
+        config = ScanConfig(self.url + 'echo?"><b>', interval=0)
+        outcome = run_scan(config, {"<i>cat</i>": [{"name": name, "value": "firestorm-secret-body-marker"}]})
+        page = html_report(config, outcome, diff_runs([], outcome["rows"]))
+        self.assertTrue(page.startswith("<!doctype html>"))
+        self.assertIn("default-src 'none'; style-src 'unsafe-inline'", page)
+        for forbidden in ("<script", "<img", "<i>cat", "onerror=1>", "javascript:", "http-equiv=\"refresh"):
+            self.assertNotIn(forbidden, page)
+        self.assertNotIn(" src=", page.replace("img src=x", ""))
+        self.assertNotIn(" href=", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertIn("UNCONFIRMED", page)
+        self.assertIn("not in previous run", page)
+        self.assertNotIn("firestorm-secret-body-marker", page)
+        self.assertNotIn("_body", page)
+
+    def test_html_option_writes_the_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "r.html"
+            self.demo_run(directory, "a.csv", "--html", str(page))
+            text = page.read_text(encoding="utf-8")
+        self.assertIn("Notable rows", text)
+        self.assertIn("Coverage matrix", text)
+        self.assertIn("auth challenge", text)
+
+    def test_from_csv_renders_the_same_rows_and_sends_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = self.demo_run(directory, "a.csv")
+            hits = len(self.server.hits)
+            again, report_json = str(Path(directory) / "b.csv"), Path(directory) / "r.json"
+            code, out, err = self.cli("--from-csv", saved, "--csv", again, "--json", str(report_json),
+                                      "--html", str(Path(directory) / "r.html"), "--plain")
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(len(self.server.hits), hits)
+            self.assertIn("nothing sent", out)
+            self.assertEqual(Path(saved).read_text(encoding="utf-8"), Path(again).read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(report_json.read_text(encoding="utf-8"))["source"], "results_csv")
+            self.assertIn("nothing was sent", (Path(directory) / "r.html").read_text(encoding="utf-8"))
+
+    def test_from_csv_compares_two_saved_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            before = self.demo_run(directory, "a.csv")
+            after = self.demo_run(directory, "b.csv", "--block-status", "403")
+            report_md = Path(directory) / "r.md"
+            same = self.cli("--from-csv", before, "--compare", before, "--fail-on-change", "--plain")
+            code, out, _ = self.cli("--from-csv", after, "--compare", before, "--fail-on-change",
+                                    "--markdown", str(report_md), "--plain", "--table", "none")
+            self.assertEqual(same[0], 0)
+            self.assertEqual(code, 3)
+            self.assertIn("CHANGES SINCE PREVIOUS RUN", out)
+            self.assertIn("nothing was sent", report_md.read_text(encoding="utf-8"))
+
+    def test_from_csv_rejects_targets_and_bad_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = self.demo_run(directory, "a.csv")
+            for extra in (["--url", self.url], ["--demo"], ["--dry-run"], ["--fail-on-change"]):
+                with self.subTest(extra=extra):
+                    self.assertEqual(self.cli("--from-csv", saved, *extra)[0], 2)
+            bad = {
+                "number.csv": "name,method,result,status\nn,GET+Query,no_block_signal,abc\n",
+                "result.csv": "name,method,result\nn,GET+Query,[bold]pwned\n",
+                "nan.csv": "name,method,result,similarity\nn,GET+Query,skipped,nan\n",
+                "empty.csv": "name,method,result\n",
+                "other.csv": "a,b\n1,2\n",
+            }
+            for name, text in bad.items():
+                with self.subTest(name=name):
+                    path = Path(directory) / name
+                    path.write_text(text, encoding="utf-8")
+                    code, _, err = self.cli("--from-csv", str(path), "--plain")
+                    self.assertEqual(code, 2)
+                    self.assertIn("Input/output error", err)
+
+    def test_older_csv_without_newer_columns_still_renders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old.csv"
+            path.write_text("name,method,result,status\n[/x],GET+Query,block_signal,403\n", encoding="utf-8")
+            code, out, err = self.cli("--from-csv", str(path), "--plain")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("[/x]", out)
 
 
 class DemoTests(FixtureCase):
