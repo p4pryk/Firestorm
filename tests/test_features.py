@@ -846,7 +846,11 @@ class HtmlAndOfflineTests(FixtureCase):
             page = Path(directory) / "r.html"
             self.demo_run(directory, "a.csv", "--html", str(page))
             text = page.read_text(encoding="utf-8")
-        self.assertIn("Notable rows", text)
+        self.assertIn('id="f-notable" checked', text)
+        self.assertIn('id="f-ambiguous"', text)
+        self.assertNotIn('id="f-block_signal"', text)
+        self.assertIn("<svg", text)
+        self.assertIn("Latency", text)
         self.assertIn("Coverage matrix", text)
         self.assertIn("auth challenge", text)
 
