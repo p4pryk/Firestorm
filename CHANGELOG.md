@@ -1,5 +1,50 @@
 # Changelog
 
+## 3.10.0 — Unreleased
+
+- Add `--expect FILE`: check a run (or a saved CSV) against expectations per probe —
+  result, status, comparison, required and forbidden signals. Unmet expectations and rules
+  that matched no row are listed in every report; exit code 4. CSV column `expectation`.
+- Add `--repeat N`: send each probe delivery up to five times. CSV columns `attempts` and
+  `attempts_agree`; a disagreement adds the `inconsistent` signal. Repeats share the budget.
+- Add `--trend CSV CSV ...`: line up 2-20 saved runs and list the deliveries whose status or
+  result changed, with their state in each run. Offline; `--json` and `--fail-on-change`.
+- Add `--max-time SECONDS`: a wall-clock limit for the whole run (stop reason
+  `time_limit_reached`).
+- Every report starts with one plain sentence about the run (also `headline` in the JSON).
+  `--quiet` prints only that sentence and any comparison or expectation checks.
+- The evidence table shows repeat agreement and marks rows with an unmet expectation.
+- Add `--explain ROW`: describe one row in words — why it got its result, what each of
+  its signals means and which rows received the same response. Works live and offline.
+- `--trend` accepts `--save-terminal`.
+- The live dashboard shows signal counts, how many probes differ from their control and a
+  latency sparkline.
+- `--help` groups the options by purpose and lists the exit codes.
+- Add `--completion bash|zsh|fish`: print a shell completion script built from the options.
+- README gains a recipes table; `examples/ci-pipeline.example.yml` shows a pipeline gate.
+- Add `--junit PATH`: JUnit XML with one case per expectation rule, one per changed
+  delivery and one for the run itself, for pipelines that display test reports.
+- HTML report: filter buttons (notable, all, per result, unmet expectations) that work
+  without scripts, a per-probe latency chart, and repeat agreement next to the signals.
+- Fixes from a second independent review: control characters in names and saved files are
+  replaced, so they cannot carry terminal escape sequences; the coverage matrix is bounded
+  for files with thousands of categories; a watched phrase no longer makes a row notable
+  on its own; an offline HTML report no longer prints default thresholds as the run's;
+  `--from-csv` rejects options that only shape a live run instead of ignoring them;
+  saved numbers are range-checked; errors name the results file correctly; controls in
+  CSVs without a `phase` column are recognized.
+- Fixes from a third independent review: an error that only a repeated attempt met is
+  recorded as `attempt_error` and exits 1; Ctrl+C during repeats keeps the completed
+  observation; `budget_reached` and `time_limit_reached` are reported only when selected
+  work was really left unsent; `--max-time` also holds across the pacing interval;
+  expectations match formula-like names in saved CSVs, reject control characters,
+  unknown signal codes and unencodable text before any request, and can expect a
+  `skipped` row; deeply nested JSON files are an input error; JUnit marks cancelled runs
+  as errors and truncated runs as skipped; `--trend` rejects options it would ignore;
+  reports cannot overwrite a file the same command reads; `--dry-run` validates
+  `--expect` and `--compare`.
+- The built-in fixture gains a `flaky` path that denies every second identical request.
+
 ## 3.9.0 — Unreleased
 
 - Add `--html PATH`: a self-contained HTML report with summary cards, observation

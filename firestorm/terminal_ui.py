@@ -3,6 +3,7 @@ rich evidence report. Every rendered value is an observation, never a verdict.""
 
 import statistics
 from collections import Counter, deque
+from dataclasses import dataclass
 from pathlib import Path
 
 from rich import box
@@ -23,8 +24,10 @@ from rich.table import Table
 from rich.text import Text
 
 from .engine import VERSION, deliveries
-from .history import diff_runs, is_notable, json_report, markdown_report
-from .html_report import html_report
+from .expectations import describe, evaluate, selector
+from .history import diff_runs, headline, is_notable, json_report, markdown_report
+from .html_report import OFFLINE_MEANINGS, html_report
+from .junit import junit_report
 from .rules import signal_label, signal_reference
 from .runner import ScanConfig, csv_text, planned_requests, run_scan, schedule
 
@@ -68,6 +71,7 @@ SIGNAL_STYLE = {
     "content_type_shift": "#a69af8",
     "status_shift": "#a69af8",
     "latency_outlier": "#f29e4c",
+    "inconsistent": "#f29e4c",
     "auth_challenge": "#d1a35f",
     "retry_after": "#d1a35f",
     "vendor_string": "#7b879a",
@@ -143,6 +147,7 @@ def _hbar(value, peak, width):
 
 SPARK_WIDTH = 40
 AUTO_TABLE_ROWS = 150
+MATRIX_ROWS, MATRIX_COLUMNS = 40, 12
 
 
 def _buckets(values, width=SPARK_WIDTH):
@@ -335,10 +340,15 @@ def matrix_panel(probes):
     for row in probes:
         key = (str(row.get("category") or "—"), str(row.get("method") or "—"))
         cells.setdefault(key, Counter())[row.get("result") or "skipped"] += 1
+    # A saved file can name thousands of categories and deliveries; the grid stays bounded.
+    hidden = max(0, len(categories) - MATRIX_ROWS), max(0, len(methods) - MATRIX_COLUMNS)
+    categories, methods = categories[:MATRIX_ROWS], methods[:MATRIX_COLUMNS]
     table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
     table.add_column("CATEGORY", no_wrap=True, overflow="ellipsis", style="#c6cedb")
     for method in methods:
         table.add_column(method, no_wrap=True)
+    if any(hidden):
+        table.caption = f"{hidden[0]} more categories and {hidden[1]} more deliveries are in the CSV."
     for category in categories:
         line = [Text(category)]
         for method in methods:
@@ -469,7 +479,16 @@ def evidence_table(rows, width):
         ]
         if not compact:
             cells.append(str(row.get("response_group") or "–"))
-            cells.append(_signal_badges(row.get("signals")))
+            shown = row.get("signals") or ""
+            if comparison.startswith("different status"):
+                # The BASELINE column already says it; the CSV and signals panel keep the code.
+                shown = ";".join(code for code in shown.split(";") if code != "status_shift")
+            badges = _signal_badges(shown)
+            if row.get("attempts"):
+                badges.append(f"  {row.get('attempts_agree')}/{row['attempts']} agree", style="#7b879a")
+            if row.get("expectation") == "unmet":
+                badges.append("  ✗ expectation unmet", style="bold " + EMBER)
+            cells.append(badges)
         table.add_row(*cells)
     return table
 
@@ -520,7 +539,125 @@ def boundary_panel():
     )
 
 
-def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"):
+def expectations_panel(checks, limit=30):
+    """Whether the run matched what the operator wrote down. Never a verdict."""
+    unmet, unmatched = checks["unmet"], checks["unmatched"]
+    head = Text(
+        f"met {checks['met']}   ·   unmet {len(unmet)}   ·   "
+        f"rules without a matching row {len(unmatched)}   ·   rules {checks['rules']}",
+        style="bold #e4e9f0",
+    )
+    table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
+    table.add_column("PROBE", no_wrap=True, overflow="ellipsis", ratio=2)
+    table.add_column("DELIVERY", no_wrap=True)
+    table.add_column("EXPECTED", ratio=3)
+    table.add_column("OBSERVED", ratio=3)
+    for item in unmet[:limit]:
+        row = item["row"]
+        table.add_row(
+            Text(str(row.get("name") or "—")),
+            Text(str(row.get("method") or "—"), style="#aeb7c6"),
+            Text(describe(item["rule"]), style="#aeb7c6"),
+            Text(item["observed"], style="bold " + EMBER),
+        )
+    for rule in unmatched[: max(0, limit - len(unmet))]:
+        table.add_row(
+            Text(selector(rule)),
+            Text("—", style="#55606f"),
+            Text(describe(rule), style="#aeb7c6"),
+            Text("no row to check", style="#7b879a"),
+        )
+    body = [head]
+    shown = len(unmet) + len(unmatched)
+    if shown:
+        body += [Text(""), table]
+    if shown > limit:
+        body.append(Text(f"… {shown - limit} more in the JSON export", style="#7b879a"))
+    body.append(
+        Text("An unmet expectation says the response differed from what you wrote, not why.", style="#7b879a")
+    )
+    return Panel(
+        Group(*body),
+        border_style=EMBER if shown else SURFACE,
+        title="EXPECTATIONS  (your statements, checked against observations)",
+        title_align="left",
+        padding=(1, 2),
+    )
+
+
+def explain_panel(rows, row_id, ruleset=None, offline=False):
+    """Everything recorded about one row, in words. ``None`` when the id is not there."""
+    row = next((item for item in rows if item.get("id") == row_id), None)
+    if row is None:
+        return None
+    control = row.get("phase") == "baseline"
+    result = row.get("result") or "skipped"
+    meanings = {code: meaning for code, _, meaning in signal_reference(ruleset)}
+    if offline and ruleset is None:
+        meanings.update(OFFLINE_MEANINGS)
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True, style="bold #93a2b7")
+    grid.add_column(ratio=1)
+
+    def line(label, value, style="#e4e9f0"):
+        grid.add_row(label, value if isinstance(value, Text) else Text(str(value), style=style))
+
+    line("ROW", f"#{row_id}  {'neutral control' if control else row.get('name') or '—'}")
+    line("CATEGORY", row.get("category") or "—", "#aeb7c6")
+    line("DELIVERY", row.get("method") or "—", "#aeb7c6")
+    line("HTTP", _status_cell(row.get("status")))
+    line("OBSERVATION", Text(f"{GLYPHS.get(result, '·')} {result}", style=COLORS.get(result, "#7b879a")))
+    line("WHY", row.get("reason") or "not recorded", "#aeb7c6")
+    if not control:
+        comparison = LABELS.get(row.get("comparison"), "no control")
+        if row.get("baseline_status") is not None:
+            comparison += f"  (control answered HTTP {row['baseline_status']})"
+        if row.get("similarity") is not None:
+            comparison += f"  ·  body similarity {row['similarity'] * 100:.0f}%"
+        line("VS CONTROL", comparison, "#aeb7c6")
+    if row.get("attempts"):
+        line("REPEATS", f"{row.get('attempts_agree')} of {row['attempts']} attempts agreed", "#aeb7c6")
+    if row.get("expectation"):
+        line("EXPECTATION", row["expectation"], EMBER if row["expectation"] == "unmet" else "#6fd3c3")
+    timing = "—" if row.get("elapsed_ms") is None else f"{row['elapsed_ms']:g} ms"
+    sampled = f"{row.get('body_bytes_sampled') or 0} bytes sampled"
+    line("RESPONSE", f"{timing}  ·  {sampled}{' (truncated)' if row.get('body_truncated') else ''}", "#aeb7c6")
+    group = row.get("response_group")
+    if group:
+        mates = [item for item in rows if item.get("response_group") == group and item is not row]
+        names = list(dict.fromkeys("neutral control" if m.get("phase") == "baseline" else str(m.get("name")) for m in mates))
+        shown = ", ".join(names[:5]) + (f" +{len(names) - 5}" if len(names) > 5 else "")
+        text = f"{group}  ·  same status and body sample as {len(mates)} other rows"
+        line("GROUP", text + (f": {shown}" if shown else ""), "#aeb7c6")
+    codes = [code for code in (row.get("signals") or "").split(";") if code]
+    for index, code in enumerate(codes):
+        meaning = meanings.get(code) or (
+            "A phrase listed under watch_phrases in the run's rules file is in the sampled body."
+            if code.startswith("watch_")
+            else "No description for this code in this version."
+        )
+        text = Text(f"● {signal_label(code)}  ", style=_signal_style(code))
+        text.append(meaning, style="#aeb7c6")
+        line("SIGNALS" if index == 0 else "", text)
+    if not codes:
+        line("SIGNALS", "none", "#7b879a")
+    line("", Text("Unconfirmed: this row is an observation, not proof of a block or an exploit.", style="#7b879a"))
+    return Panel(grid, border_style=EMBER, title=f"ROW {row_id} EXPLAINED", title_align="left", padding=(1, 2))
+
+
+def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all", checks=None, quiet=False):
+    console.print(Text("  " + headline(rows), style="bold #e4e9f0"))
+    console.print()
+    if quiet:
+        if changes is not None:
+            console.print(changes_panel(changes))
+        if checks is not None:
+            console.print(expectations_panel(checks))
+        console.print("[dim]  --quiet: panels and evidence rows are not printed; the exports have every row.[/]")
+        if csv_path:
+            Path(csv_path).write_text(csv_text(rows), encoding="utf-8", newline="")
+            console.print("[dim]CSV saved:[/]", Text(str(csv_path)))
+        return
     automatic = table == "auto"
     if automatic:
         table = "all" if len(rows) <= AUTO_TABLE_ROWS else "notable"
@@ -555,6 +692,8 @@ def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"
         console.print(f"[dim]  {hidden} {why} by --table {table}{note}; the CSV has every row.[/]")
     if changes is not None:
         console.print(changes_panel(changes))
+    if checks is not None:
+        console.print(expectations_panel(checks))
     console.print(boundary_panel())
     if csv_path:
         Path(csv_path).write_text(csv_text(rows), encoding="utf-8", newline="")
@@ -572,6 +711,9 @@ class LiveDashboard:
         self.config = config
         self.counts = Counter()
         self.feed = deque(maxlen=12)
+        self.signals = Counter()
+        self.latency = deque(maxlen=SPARK_WIDTH)
+        self.differing = self.compared = 0
         self.requests = 0
         self.progress = Progress(
             SpinnerColumn(style=EMBER),
@@ -592,7 +734,8 @@ class LiveDashboard:
             Layout(name="body"),
             Layout(name="progress", size=3),
         )
-        layout["body"].split_row(Layout(name="counters", ratio=2), Layout(name="feed", ratio=3))
+        layout["body"].split_row(Layout(name="side", ratio=2), Layout(name="feed", ratio=3))
+        layout["side"].split_column(Layout(name="counters", size=len(COLORS) + 4), Layout(name="signals"))
         return layout
 
     def _counters_panel(self):
@@ -605,6 +748,21 @@ class LiveDashboard:
                 Text(str(self.counts.get(key, 0)), style="bold #e4e9f0"),
             )
         return Panel(grid, border_style=SURFACE, title="OBSERVATIONS", title_align="left", padding=(1, 2))
+
+    def _signals_panel(self):
+        grid = Table.grid(expand=True, padding=(0, 1))
+        grid.add_column(no_wrap=True, overflow="ellipsis", ratio=1)
+        grid.add_column(justify="right", no_wrap=True)
+        grid.add_row(
+            Text("differs from control", style="#c6cedb"),
+            Text(f"{self.differing}/{self.compared}", style="bold #e4e9f0"),
+        )
+        if self.latency:
+            # First, so a short terminal that clips the panel still shows it.
+            grid.add_row(Text(_sparkline(list(self.latency)), style=EMBER), Text(f"{self.latency[-1]:g}ms", style="#7b879a"))
+        for code, count in self.signals.most_common(6):
+            grid.add_row(Text(f"● {signal_label(code)}", style=_signal_style(code)), Text(str(count), style="#c6cedb"))
+        return Panel(grid, border_style=SURFACE, title="SIGNALS · LATENCY", title_align="left", padding=(1, 2))
 
     def _feed_panel(self):
         table = Table.grid(expand=True, padding=(0, 1))
@@ -629,6 +787,7 @@ class LiveDashboard:
     def _render(self):
         self.layout["header"].update(banner_panel(self.console.width))
         self.layout["counters"].update(self._counters_panel())
+        self.layout["signals"].update(self._signals_panel())
         self.layout["feed"].update(self._feed_panel())
         self.layout["progress"].update(
             Panel(self.progress, border_style=SURFACE, padding=(0, 2))
@@ -640,6 +799,14 @@ class LiveDashboard:
         if row.get("result"):
             self.counts[row["result"]] += 1
         self.feed.append(row)
+        if row.get("phase") != "baseline":
+            self.signals.update(code for code in (row.get("signals") or "").split(";") if code)
+            if row.get("comparison") in {"same_sample", "different_sample"}:
+                self.compared += 1
+                self.differing += row["comparison"] == "different_sample"
+            if isinstance(row.get("elapsed_ms"), (int, float)):
+                self.latency.append(row["elapsed_ms"])
+        # Repeats are sent before their row is reported, so the count can jump.
         self.progress.update(self.task, completed=requests)
 
 
@@ -669,6 +836,63 @@ def _run_with_progress(console, config, corpus, total):
         return run_scan(config, corpus, on_row=lambda row, requests: progress.update(task, completed=requests))
 
 
+def print_trend(console, trend, limit=40):
+    """Several saved runs side by side. Nothing is sent."""
+    runs = trend["runs"]
+    table = Table(box=box.SIMPLE_HEAD, expand=True, header_style="bold #93a2b7")
+    table.add_column("RUN", justify="right", no_wrap=True, style="bold " + EMBER)
+    table.add_column("FILE", ratio=1, no_wrap=True, overflow="ellipsis")
+    table.add_column("PROBES", justify="right", no_wrap=True)
+    table.add_column("OBSERVATIONS", no_wrap=True)
+    table.add_column("NOTABLE", justify="right", no_wrap=True)
+    for index, run in enumerate(runs, 1):
+        tally = Text()
+        for result in COLORS:
+            if run["results"].get(result):
+                tally.append(f"{GLYPHS[result]}{run['results'][result]} ", style=COLORS[result])
+        table.add_row(str(index), Text(run["label"]), str(run["probe_rows"]), tally, str(run["notable"]))
+    print_banner(console)
+    console.print(
+        Text(
+            f"  TREND   ·   {len(runs)} saved runs   ·   deliveries that changed: {len(trend['flips'])}   ·   "
+            f"stayed the same: {trend['stable']}   ·   nothing sent",
+            style="bold #f7b955",
+        )
+    )
+    console.print(table)
+    flips = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
+    flips.add_column("PROBE", no_wrap=True, overflow="ellipsis", ratio=1)
+    flips.add_column("DELIVERY", no_wrap=True)
+    for index in range(1, len(runs) + 1):
+        flips.add_column(str(index), no_wrap=True, justify="center")
+    for item in trend["flips"][:limit]:
+        cells, before = [], None
+        for position, state in enumerate(item["states"]):
+            if state is None:
+                cell = Text("–", style="#55606f")
+            else:
+                cell = Text(f"{GLYPHS.get(state[1], '?')}{state[0]}", style=COLORS.get(state[1], "#7b879a"))
+                if position and state != before:
+                    cell.stylize("bold underline")
+            cells.append(cell)
+            before = state
+        flips.add_row(Text(str(item["name"] or "—")), Text(str(item["method"] or "—"), style="#aeb7c6"), *cells)
+    body = [flips] if trend["flips"] else [Text("Every delivery kept its status and result in every run.")]
+    if len(trend["flips"]) > limit:
+        body.append(Text(f"… {len(trend['flips']) - limit} more in the JSON export", style="#7b879a"))
+    console.print(
+        Panel(
+            Group(*body),
+            border_style=EMBER if trend["flips"] else SURFACE,
+            title="DELIVERIES THAT CHANGED BETWEEN RUNS  (cause not inferred)",
+            title_align="left",
+            padding=(1, 2),
+        )
+    )
+    console.print(legend_line())
+    console.print(boundary_panel())
+
+
 def print_getting_started(console):
     """Shown when the command is run with no arguments. Sends nothing."""
     steps = Table.grid(padding=(0, 2))
@@ -681,7 +905,10 @@ def print_getting_started(console):
         ("firestorm --url URL --dry-run", "Preview the exact requests for your lab; nothing is sent"),
         ("firestorm --url URL", "Run the default pack against an authorized lab endpoint"),
         ("firestorm --url URL --html report.html", "Also write a self-contained HTML report to share"),
+        ("firestorm --url URL --expect FILE.json", "Check the run against expectations you wrote down"),
         ("firestorm --from-csv RUN.csv --compare OLD.csv", "Compare two saved runs; nothing is sent"),
+        ("firestorm --from-csv RUN.csv --explain 7", "Describe one row of a saved run in words"),
+        ("firestorm --trend A.csv B.csv C.csv", "See which deliveries changed across saved runs"),
         ("firestorm --help", "Every option"),
     ):
         steps.add_row(command, Text(meaning, style="#aeb7c6"))
@@ -742,7 +969,9 @@ def describe_pack(console, name, corpus):
 
 def print_plan(console, config, corpus):
     """Dry run: the exact request order, and where the budget would cut it."""
-    steps = schedule(corpus, config.baseline, config.control_samples, config.only_deliveries)
+    steps = schedule(
+        corpus, config.baseline, config.control_samples, config.only_deliveries, config.repeat
+    )
     table = Table(box=box.SIMPLE_HEAD, expand=True, header_style="bold #93a2b7")
     table.add_column("#", justify="right", no_wrap=True, style="#55606f")
     table.add_column("PHASE", no_wrap=True)
@@ -755,7 +984,10 @@ def print_plan(console, config, corpus):
         control = step["phase"] == "baseline"
         table.add_row(
             str(index),
-            Text("control" if control else "probe", style="#8aa0bd" if control else "#e4e9f0"),
+            Text(
+                "control" if control else "probe" if step["attempt"] == 1 else f"repeat {step['attempt']}",
+                style="#8aa0bd" if control else "#e4e9f0" if step["attempt"] == 1 else "#7b879a",
+            ),
             Text("—" if control else str(step["category"]), style="#aeb7c6"),
             Text("neutral control" if control else str(step["name"]), style="#8aa0bd" if control else ""),
             Text(step["method"], style="#aeb7c6"),
@@ -777,23 +1009,37 @@ def print_plan(console, config, corpus):
     return steps
 
 
-def run_terminal(
-    config,
-    corpus,
-    csv_path=None,
-    plain=False,
-    screenshot=None,
-    previous=None,
-    json_path=None,
-    table="all",
-    markdown_path=None,
-    html_path=None,
-):
-    # Record only when an SVG was asked for; dashboard frames are never recorded.
-    console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
+@dataclass
+class ReportOptions:
+    """Where a finished run goes: the terminal view and every optional export."""
+
+    csv_path: object = None
+    plain: bool = False
+    screenshot: object = None
+    previous: object = None
+    json_path: object = None
+    table: str = "all"
+    markdown_path: object = None
+    html_path: object = None
+    expectations: object = None
+    junit_path: object = None
+    quiet: bool = False
+    explain: object = None
+
+    def console(self):
+        # Record only when a rendering was asked for; dashboard frames are never recorded.
+        return Console(record=bool(self.screenshot), color_system=None if self.plain else "auto", highlight=False)
+
+
+def run_terminal(config, corpus, options=None):
+    options = options or ReportOptions()
+    screenshot, plain = options.screenshot, options.plain
+    console = options.console()
     total = min(
         config.max_requests,
-        planned_requests(corpus, config.baseline, config.control_samples, config.only_deliveries),
+        planned_requests(
+            corpus, config.baseline, config.control_samples, config.only_deliveries, config.repeat
+        ),
     )
     # A full-screen Live dashboard only when we have a real terminal and are not
     # capturing an SVG (the recorded report must stay the shareable artifact).
@@ -819,26 +1065,13 @@ def run_terminal(
     if outcome["stop_reason"] != "completed":
         console.print("[dim]Selected inputs or deliveries may remain untested.[/]")
     console.print()
-    return _finish(
-        console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
-    )
+    return _finish(console, config, outcome, options)
 
 
-def render_saved(
-    rows,
-    source,
-    csv_path=None,
-    plain=False,
-    screenshot=None,
-    previous=None,
-    json_path=None,
-    table="all",
-    markdown_path=None,
-    html_path=None,
-    ruleset=None,
-):
+def render_saved(rows, source, options=None, ruleset=None):
     """Render a saved results CSV again. Nothing is sent."""
-    console = Console(record=bool(screenshot), color_system=None if plain else "auto", highlight=False)
+    options = options or ReportOptions()
+    console = options.console()
     config = ScanConfig(f"not recorded (rendered from {Path(source).name})", rules=ruleset)
     outcome = {
         "rows": rows,
@@ -852,18 +1085,27 @@ def render_saved(
     console.print("[bold]Source[/]", Text(str(source)))
     console.print(Text(f"  SAVED RESULTS   ·   {len(rows)} rows   ·   nothing sent", style="bold #f7b955"))
     console.print()
-    return _finish(
-        console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
-    )
+    return _finish(console, config, outcome, options)
 
 
-def _finish(
-    console, config, outcome, csv_path, screenshot, previous, json_path, table, markdown_path, html_path
-):
+def _finish(console, config, outcome, options):
+    previous, expectations, screenshot = options.previous, options.expectations, options.screenshot
+    csv_path, table, quiet, explain = options.csv_path, options.table, options.quiet, options.explain
+    json_path, markdown_path = options.json_path, options.markdown_path
+    html_path, junit_path = options.html_path, options.junit_path
     changes = diff_runs(previous, outcome["rows"]) if previous is not None else None
     outcome["changes"] = changes
+    # Before the report: the CSV it writes carries the expectation column.
+    outcome["expectations"] = checks = evaluate(expectations, outcome["rows"]) if expectations else None
     report(
-        console, outcome["rows"], csv_path, elapsed=outcome["elapsed_seconds"], changes=changes, table=table
+        console,
+        outcome["rows"],
+        csv_path,
+        elapsed=outcome["elapsed_seconds"],
+        changes=changes,
+        table=table,
+        checks=checks,
+        quiet=quiet,
     )
     if html_path:
         Path(html_path).write_text(html_report(config, outcome, changes, config.rules), encoding="utf-8")
@@ -874,9 +1116,18 @@ def _finish(
     if json_path:
         Path(json_path).write_text(json_report(config, outcome, changes), encoding="utf-8")
         console.print("[dim]JSON saved:[/]", Text(str(json_path)))
+    for row_id in explain or ():
+        panel = explain_panel(outcome["rows"], row_id, config.rules, outcome.get("offline"))
+        if panel is None:
+            console.print(f"[dim]--explain {row_id}: no row with that number (1-{len(outcome['rows'])}).[/]")
+        else:
+            console.print(panel)
+    if junit_path:
+        Path(junit_path).write_text(junit_report(config, outcome, changes), encoding="utf-8")
+        console.print("[dim]JUnit XML saved:[/]", Text(str(junit_path)))
     if screenshot:
         if str(screenshot).lower().endswith((".html", ".htm")):
             console.save_html(screenshot, inline_styles=True)
         else:
-            console.save_svg(screenshot, title="Firestorm · actual local fixture run")
+            console.save_svg(screenshot, title="Firestorm · observation report")
     return outcome

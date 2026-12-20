@@ -1,0 +1,32 @@
+$ python main.py --url http://127.0.0.1:44089/ --pack demo --interval 0.05 --no-csv --quiet --expect examples/expectations.example.json --save-terminal docs/images/expect.svg
+╭─ FIRESTORM / 3.10.0 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│                                         ______________  _____________________  ____  __  ___                                     │
+│                                        / ____/  _/ __ \/ ____/ ___/_  __/ __ \/ __ \/  |/  /                                     │
+│                                       / /_   / // /_/ / __/  \__ \ / / / / / / /_/ / /|_/ /                                      │
+│                                      / __/ _/ // _, _/ /___ ___/ // / / /_/ / _, _/ /  / /                                       │
+│                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
+│                                                                                                                                  │
+╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
+Endpoint http://127.0.0.1:44089/
+Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
+  RATE LIMITED   ·   25 requests   ·   1.21s
+Selected inputs or deliveries may remain untested.
+
+  19 of 22 compared probe rows got a different response than their neutral control; 3 carry a block signal; 4 ended in an error or 
+rate limit. These are observations; nothing is confirmed.
+
+╭─ EXPECTATIONS  (your statements, checked against observations) ──────────────────────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│  met 10   ·   unmet 3   ·   rules without a matching row 0   ·   rules 5                                                         │
+│                                                                                                                                  │
+│    PROBE                        DELIVERY     EXPECTED                                  OBSERVED                                  │
+│    custom_status_signal         GET+Query    result block_signal; HTTP 418             result ambiguous                          │
+│    custom_status_signal         POST+Form    result block_signal; HTTP 418             result ambiguous                          │
+│    custom_status_signal         POST+JSON    result block_signal; HTTP 418             result ambiguous                          │
+│  An unmet expectation says the response differed from what you wrote, not why.                                                   │
+│                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  --quiet: panels and evidence rows are not printed; the exports have every row.
+
+Process exit code: 1 (expected 1)

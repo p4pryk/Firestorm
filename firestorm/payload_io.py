@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import csv
 import difflib
-import json
 import os
 import re
 from typing import Dict, List, Tuple
 
 from .payloads import Payload
+from .rules import load_json
 
 
 def _normalize_payload_value(value: str) -> str:
@@ -47,7 +47,7 @@ def _load_rows(path: str, skipped: List[int]) -> Dict[str, List[Payload]]:
     ext = os.path.splitext(path)[1].lower()
     if ext == ".json":
         with open(path, "r", encoding="utf-8-sig") as f:
-            data = json.load(f)
+            data = load_json(f, "input file")
 
         out: Dict[str, List[Payload]] = {}
         if isinstance(data, dict):

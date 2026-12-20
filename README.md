@@ -15,8 +15,9 @@ hosted service, API key or AI integration is required; `--plain` and SVG recordi
 available for logs and screenshots.
 
 [Quick start](#install-and-try-it) · [Console preview](#console-preview) ·
-[Probe packs](#focused-probe-packs) · [Results](#read-the-observations) ·
-[Tests](#regression-tests)
+[Recipes](#recipes) · [Probe packs](#focused-probe-packs) ·
+[Results](#read-the-observations) · [Expectations](#check-expectations) ·
+[Compare runs](#compare-two-runs) · [Tests](#regression-tests)
 
 ## Console preview
 
@@ -54,6 +55,24 @@ reports the difference and does not guess its cause.
 [Full-size screenshot](docs/images/compare.png) ·
 [Terminal SVG](docs/images/compare.svg) · [Transcript](examples/compare-demo.txt) ·
 [Markdown report](examples/compare-report.md)
+
+### Expectations: check what you wrote down
+
+![Actual Firestorm console in quiet mode: a one-sentence summary and an expectations panel listing three deliveries whose result was ambiguous instead of the expected block signal](docs/images/expect.png)
+
+The demo pack without `--block-status 418`, checked with `--expect` in `--quiet` mode.
+Three deliveries did not match what the file expects, so the command also exits 4 on a
+run without errors. [Terminal SVG](docs/images/expect.svg) ·
+[Transcript](examples/expect-demo.txt) ·
+[Expectations file](examples/expectations.example.json)
+
+### Trend: several saved runs side by side
+
+![Actual Firestorm console: three saved runs lined up, with the three deliveries whose result changed between them](docs/images/trend.png)
+
+Three real demo runs, the second one without the configured status. `--trend` reads the
+saved CSVs, sends nothing, and underlines each state that differs from the run before.
+[Terminal SVG](docs/images/trend.svg) · [Transcript](examples/trend-demo.txt)
 
 ### HTML report: one file to share
 
@@ -111,7 +130,7 @@ python main.py --url http://127.0.0.1:8765/ --pack demo \
 
 The demo intentionally returns **exit 1** because it includes 503 and 429.
 See the actual [transcript](examples/demo.txt) and [CSV](examples/demo-results.csv).
-Generate the four documented local runs and their original terminal SVG recordings:
+Generate the documented local runs and their original terminal SVG recordings:
 
 ```sh
 python -m examples.record_demo
@@ -121,6 +140,34 @@ Rich renders the wordmark, live progress, summary and result tables directly in
 the terminal. `--plain` disables colors; `--save-terminal output.svg` saves the
 actual rendering, and a path ending in `.html` saves a self-contained HTML page instead. Narrow terminals use a compact wordmark. The documented
 screenshots use 132 columns; ordinary 80-column output was also checked.
+
+## Recipes
+
+Each command below is complete. Replace the URL with your own authorized lab endpoint.
+
+| Goal | Command |
+|---|---|
+| See it work, no target needed | `firestorm --demo` |
+| Preview the exact requests first | `firestorm --url http://127.0.0.1:8080/ --dry-run` |
+| Run and share one HTML file | `firestorm --url http://127.0.0.1:8080/ --html report.html` |
+| Keep a baseline, then see what a rule change did | `firestorm --url … --csv before.csv`, change the rule, then `firestorm --url … --csv after.csv --compare before.csv` |
+| Compare two saved runs later, offline | `firestorm --from-csv after.csv --compare before.csv --html report.html` |
+| Write down what you expect and check it | `firestorm --url … --expect expectations.json` (exit 4 when unmet) |
+| Understand one row of a saved run | `firestorm --from-csv run.csv --quiet --explain 13` |
+| Find flaky behaviour | `firestorm --url … --repeat 3 --control-samples 3 --max-requests 200` |
+| See which deliveries changed over several runs | `firestorm --trend mon.csv tue.csv wed.csv` |
+| Gate a pipeline | `firestorm --url … --quiet --expect e.json --compare base.csv --fail-on-change --junit junit.xml --max-time 120` |
+
+A complete pipeline job is in
+[examples/ci-pipeline.example.yml](examples/ci-pipeline.example.yml).
+
+Shell completion for the options:
+
+```sh
+firestorm --completion bash > ~/.local/share/bash-completion/completions/firestorm
+source <(firestorm --completion zsh)   # in ~/.zshrc, after compinit
+firestorm --completion fish > ~/.config/fish/completions/firestorm.fish
+```
 
 ## Focused probe packs
 
@@ -253,9 +300,11 @@ phrase lists live in that one small, auditable file.
 | `retry_after` / `rate_limit` | A `Retry-After` header, or HTTP 429. Source unknown. |
 | `redirect` | HTTP 3xx; `Location` noted, never followed. |
 | `status_shift` | The HTTP status differs from the neutral control's (e.g. `200 → 403`). Not reported when the control itself was denied or unstable. |
-| `watch_<name>` | A phrase you listed under `watch_phrases.<name>` in a rules file is in the sampled body. Informational; it never changes a result. |
+| `watch_<name>` | A phrase you listed under `watch_phrases.<name>` in a rules file is in the sampled body. Informational: it never changes a result and does not make a row notable on its own. |
 | `content_type_shift` | The response content-type family differs from the neutral control's (e.g. `html → json`). |
 | `body_divergence` | The sampled body is below a `0.90` similarity ratio against the neutral control. Dynamic content, reflection and validation all cause divergence. |
+| `inconsistent` | With `--repeat`: the same delivery did not get the same status and body sample every time. Rate limiting, caching, load balancing or a stateful filter can all cause it. |
+| `attempt_error` | With `--repeat`: a later attempt ended in a transport error, a server error or a 429 although the first did not. The run exits 1. |
 | `latency_outlier` | A delivery ≥ 300 ms that is ≥ 3× its control's time. Timing, not attribution. |
 | `vendor_string` | A vendor name appears in the body. **Informational only — explicitly not a block signal.** |
 | `cache_hit` | The response has an `Age` header above zero. A cached copy may not reflect this request, so its comparison is weaker. |
@@ -325,6 +374,12 @@ are compared; no body content is shown or exported.
 
 ### Control stability
 
+`--repeat N` (1–5, default 1) sends each probe delivery N times. The first response is
+the row; the others only measure agreement. The CSV columns `attempts` and
+`attempts_agree` record how many were sent and how many had the same status and body
+sample as the first, and a disagreement adds the `inconsistent` signal. Every repeat
+counts against `--max-requests`, and `--dry-run` shows them.
+
 One control does not measure stability over time. `--control-samples N` (1–5, default 1)
 sends each neutral control N times and records how similar those samples are to each
 other as `control_stability`. That figure is the page's own noise floor:
@@ -360,10 +415,29 @@ rule, an application deploy, a cache or ordinary nondeterminism caused it.
 `--json PATH` writes the same minimized rows as the CSV together with result and signal
 counts and, with `--compare`, the change list. `--markdown PATH` writes a summary for a
 ticket or review: counts, changes and the notable rows. `--html PATH` writes a
-self-contained page with the summary, signal meanings, coverage matrix, response groups,
-changes and every row. Its content security policy allows only its own stylesheet: no
+self-contained page with the summary, signal meanings, a latency chart, coverage matrix,
+response groups, changes, expectations and every row, with filter buttons for notable rows
+and each result. Its content security policy allows only its own stylesheet: no
 scripts, images, fonts or network requests. None of the three includes response bodies
 or input values.
+
+### Trend across saved runs
+
+`--trend` lines up 2–20 results CSVs, oldest first, and lists every delivery whose status
+or result was not the same in all of them, with its state in each run. It sends nothing.
+
+```sh
+python main.py --trend monday.csv tuesday.csv wednesday.csv --json trend.json
+```
+
+With `--fail-on-change` it exits 3 when any delivery changed. `--trend` accepts only
+`--json`, `--save-terminal`, `--fail-on-change` and `--plain`; any other option is
+rejected instead of being ignored.
+
+`--junit PATH` writes JUnit XML for pipelines that display test reports. It contains one
+case for the run itself (an error on a 429, transport or server error), one per
+`--expect` rule and one per delivery that changed under `--compare`. A passing case is a
+matched expectation or an unchanged observation, not a security pass.
 
 ### Render a saved run again
 
@@ -376,8 +450,11 @@ python main.py --from-csv after.csv --compare before.csv --html report.html --fa
 ```
 
 The endpoint, stop reason and total time are not stored in the CSV, so an offline report
-shows them as not recorded. Exit codes are 0, 2 for an unreadable file, and 3 with
-`--fail-on-change`; exit 1 is reserved for live runs. `--csv` is written only when given.
+shows them as not recorded. Exit codes are 0, 2 for an unreadable file, 3 with
+`--fail-on-change` and 4 with an unmet `--expect`; exit 1 is reserved for live runs. A
+report path that names a file the same command reads is refused. `--csv` is written only when given.
+Options that only shape a live run, such as `--category`, `--probe`, `--pack` or
+`--repeat`, are rejected here instead of being ignored.
 
 `--fail-on-change` turns the comparison into a check for a pipeline: the run exits **3**
 when any delivery changed, appeared or disappeared. Exit 1 (a 429, transport or server
@@ -387,6 +464,37 @@ error) takes precedence, because such a run is not a clean comparison.
 python main.py --url http://127.0.0.1:8765/marker --pack reflection --table none \
   --csv baseline.csv --compare baseline.csv --fail-on-change --markdown report.md
 ```
+
+## Check expectations
+
+`--expect FILE` checks the run against statements you wrote down about your lab, for
+example after changing a filter rule. Each entry selects probe rows and says what you
+expect to observe; see
+[examples/expectations.example.json](examples/expectations.example.json).
+
+```json
+{"expectations": [
+  {"probe": "inert_markup_*", "status": 403, "signals": ["auth_challenge"]},
+  {"probe": "cookie_marker", "delivery": "GET+Cookie", "result": ["no_block_signal", "ambiguous"]}
+]}
+```
+
+| Key | Meaning |
+|---|---|
+| `probe` | Required. Input name or glob (`*`, `?`, `[abc]`; write a literal `[` as `[[]`) |
+| `category`, `delivery` | Optional. Category glob and one delivery such as `GET+Query` |
+| `result`, `status`, `comparison` | One value or a list; the row must have one of them |
+| `signals`, `not_signals` | Signal codes that must all be present, or must all be absent. Unknown codes are rejected, so a typo cannot pass silently |
+| `note` | Optional text for your own reference |
+
+The report lists the rows that did not match and the rules that matched no row at all,
+which is different from being met. The CSV column `expectation` holds `met` or `unmet`.
+The command exits **4** when anything is unmet or unmatched; exit 1 takes precedence and
+exit 4 comes before `--fail-on-change`'s 3. It also works on a saved run:
+`--from-csv run.csv --expect expectations.json`.
+
+An expectation is your statement. A met one confirms neither a WAF block nor that the
+application is safe, and an unmet one says the response differed, not why.
 
 ## Profiles
 
@@ -445,10 +553,16 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--timeout` | Positive connect/read timeout, default 5 seconds |
 | `--block-status` | Optional comma-separated status signals, never confirmations |
 | `--no-baseline` | Explicitly disable controls and comparison |
+| `--repeat` | Send each probe delivery 1–5 times and record whether the responses agree; default 1 |
+| `--expect` | JSON file of expected observations per probe; exit 4 when one is unmet |
 | `--control-samples` | Send each neutral control 1–5 times and record its stability; default 1 |
 | `--rules` | JSON file with extra denial phrases and signal thresholds |
 | `--compare` | Earlier Firestorm CSV; report what changed since that run |
-| `--json`, `--markdown`, `--html` | Also write a JSON report, a Markdown summary or a self-contained HTML report |
+| `--json`, `--markdown`, `--html`, `--junit` | Also write a JSON report, a Markdown summary, a self-contained HTML report or JUnit XML |
+| `--trend` | Line up 2–20 saved results CSVs and list deliveries that changed; sends nothing |
+| `--max-time` | Stop starting new requests after this many seconds; default no limit |
+| `--explain` | Describe one row number in words: why it got its result, what each signal means, which rows share its response; repeatable |
+| `--quiet` | Print the one-line summary and any `--compare`/`--expect` checks, not the full report |
 | `--from-csv` | Render a saved results CSV again; sends nothing and needs no target |
 | `--fail-on-change` | With `--compare`: exit 3 if anything changed |
 | `--probe`, `--delivery` | Repeatable filters by input-name glob and delivery method |
@@ -510,10 +624,16 @@ values and redirect locations are not exported. A hash permits sample correlatio
 it is not a redaction or anonymization guarantee. Keep operator-supplied labels free
 of secrets. Spreadsheet formula prefixes are neutralized.
 
+`--max-time SECONDS` bounds the whole run by the clock as well: once it has passed, no
+new request starts — the pacing interval is not waited out past the limit — and the stop
+reason is `time limit reached`. A request already in
+flight still ends by `--timeout`.
+
 A budget can stop midway through an input's deliveries. Unvisited inputs are not
 invented as observations. Exit 0 means no recorded transport/server error or 429,
 **not a security pass**; 1 means one of those conditions, 2 invalid input/output,
-3 a change found by `--compare --fail-on-change`, and 130 interruption.
+3 a change found by `--compare --fail-on-change`, 4 an unmet expectation from `--expect`,
+and 130 interruption.
 
 ## Development and validation
 
@@ -526,11 +646,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**144 test cases pass locally on Python 3.13.** The suite includes
+**186 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **80 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **122 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -554,14 +674,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 80 feature cases cover repeated controls and their budget, the stability-adjusted
+The 122 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
 bundled pack data, the `main.py` launcher) the signal reference, response groups, cache and transport-failure signals, import notes,
-the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
+the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, expectations and their exit code, repeated deliveries, the time limit, JUnit XML, the trend view, shell completion, the one-sentence summary and quiet mode, the live dashboard state, regressions from a second and a third review, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
 restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,

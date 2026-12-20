@@ -9,11 +9,18 @@ from collections import Counter
 from html import escape
 
 from .engine import RESULTS, VERSION
-from .history import is_notable
+from .expectations import describe, selector
+from .history import headline, is_notable
 from .rules import SIGNAL_LABELS, signal_label, signal_reference
 
-NOTABLE_LIMIT = 500
 ROW_LIMIT = 2000
+MATRIX_ROWS, MATRIX_COLUMNS = 60, 12
+OFFLINE_MEANINGS = {
+    "denial_phrase": "A denial phrase from the run's rules is in the sampled body. Application text or a "
+    "reflected probe can match too.",
+    "body_divergence": "Body similarity to the control is below the divergence ratio the run used.",
+    "latency_outlier": "Markedly slower than the control, by the latency thresholds the run used.",
+}
 GLYPHS = {
     "block_signal": "⚑",
     "no_block_signal": "·",
@@ -52,6 +59,7 @@ color:var(--soft)}
 .meta b{color:var(--text);font-weight:600}
 .mono,td.n,code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 code{font-size:13px;overflow-wrap:anywhere}
+.headline{margin:20px 0 0;font-size:18px;color:var(--text)}
 .boundary{margin:22px 0;padding:14px 18px;border:1px solid var(--ember);border-radius:10px;
 background:var(--panel);color:var(--soft)}
 .boundary strong{color:var(--amber);letter-spacing:.08em}
@@ -87,9 +95,29 @@ border-radius:9px;font-size:12px;white-space:nowrap}
 .connection_failed,.tls_error{color:var(--red)}
 .skipped,.vendor_string{color:var(--dim)}
 .reflected,.cache_hit{color:var(--teal)}
-.latency_outlier{color:var(--ember)}
-details{margin-top:6px}
-summary{cursor:pointer;color:var(--soft);padding:4px 0}
+.latency_outlier,.inconsistent{color:var(--ember)}
+.stats{display:flex;flex-wrap:wrap;gap:8px 34px;margin-bottom:12px}
+.stats span{display:block;font-size:11px;letter-spacing:.12em;color:var(--dim)}
+.stats b{font-variant-numeric:tabular-nums}
+.chart{display:block;width:100%;height:90px}
+.chart rect{fill:currentColor}
+.filters input{position:absolute;opacity:0;pointer-events:none}
+.filters label{display:inline-block;margin:0 6px 10px 0;padding:3px 12px;border:1px solid var(--line);
+border-radius:14px;color:var(--soft);font-size:13px;cursor:pointer;user-select:none}
+.filters label:hover{border-color:var(--dim)}
+.filters input:checked+label{border-color:var(--ember);color:var(--ember)}
+.filters input:focus-visible+label{outline:2px solid var(--ember);outline-offset:2px}
+#f-notable:checked~.rows tr.row:not(.nb),#f-unmet:checked~.rows tr.row:not(.unmet),
+#f-block_signal:checked~.rows tr.row:not(.r-block_signal),
+#f-no_block_signal:checked~.rows tr.row:not(.r-no_block_signal),
+#f-redirect:checked~.rows tr.row:not(.r-redirect),
+#f-ambiguous:checked~.rows tr.row:not(.r-ambiguous),
+#f-rate_limited:checked~.rows tr.row:not(.r-rate_limited),
+#f-server_error:checked~.rows tr.row:not(.r-server_error),
+#f-transport_error:checked~.rows tr.row:not(.r-transport_error),
+#f-skipped:checked~.rows tr.row:not(.r-skipped){display:none}
+tr.unmet td:first-child{box-shadow:inset 3px 0 0 var(--ember)}
+@media print{.filters input,.filters label{display:none}.rows tr.row{display:table-row!important}}
 footer{margin-top:26px;color:var(--dim);font-size:13px}
 @media print{body{background:#fff}section,.card,.boundary{break-inside:avoid}}
 """
@@ -143,8 +171,16 @@ def _evidence(rows):
     for row in rows:
         control = row.get("phase") == "baseline"
         similarity = row.get("similarity")
+        result = row.get("result") if row.get("result") in RESULTS else "skipped"
+        classes = ["row", "control" if control else "probe", f"r-{result}"]
+        if is_notable(row):
+            classes.append("nb")
+        if row.get("expectation") == "unmet":
+            classes.append("unmet")
+        attempts = row.get("attempts")
+        repeats = f' <span class="dim">{_e(row.get("attempts_agree"))}/{_e(attempts)} agree</span>' if attempts else ""
         lines.append(
-            f'<tr class="{"control" if control else "probe"}">'
+            f'<tr class="{" ".join(classes)}">'
             f'<td class="n">{_e(row.get("id"))}</td>'
             f'<td class="name">{"neutral control" if control else _e(row.get("name"))}'
             f'<br><span class="dim">{_e(row.get("category"))}</span></td>'
@@ -155,10 +191,73 @@ def _evidence(rows):
             f'<td class="n">{"—" if similarity is None else f"{similarity * 100:.0f}%"}</td>'
             f'<td class="n">{_e(row.get("response_group"))}</td>'
             f'<td class="n">{_e(row.get("elapsed_ms"))}</td>'
-            f"<td>{_badges(_codes(row)) or '<span class=dim>—</span>'}</td></tr>"
+            f"<td>{_badges(_codes(row)) or '<span class=dim>—</span>'}{repeats}</td></tr>"
         )
     headers = ("#", "Probe", "Delivery", "HTTP", "Observation", "Baseline", "Similar", "Group", "ms", "Signals")
     return _table(headers, lines, numeric=("#", "HTTP", "Similar", "Group", "ms"))
+
+
+def _filtered_evidence(rows):
+    """The evidence table with filter buttons that work without any script."""
+    shown = rows[:ROW_LIMIT]
+    notable = sum(is_notable(row) for row in shown)
+    counts = Counter(row.get("result") if row.get("result") in RESULTS else "skipped" for row in shown)
+    unmet = sum(row.get("expectation") == "unmet" for row in shown)
+    filters = [("notable", f"Notable {notable}")] if notable else []
+    filters.append(("all", f"All {len(shown)}"))
+    filters += [(name, f"{GLYPHS[name]} {name.replace('_', ' ')} {counts[name]}") for name in RESULTS if counts[name]]
+    if unmet:
+        filters.append(("unmet", f"Unmet expectations {unmet}"))
+    controls = "".join(
+        f'<input type="radio" name="filter" id="f-{name}"{" checked" if index == 0 else ""}>'
+        f'<label for="f-{name}">{_e(label)}</label>'
+        for index, (name, label) in enumerate(filters)
+    )
+    cut = (
+        f'<p class="dim">The first {ROW_LIMIT} of {len(rows)} rows are shown; the CSV has every row.</p>'
+        if len(rows) > ROW_LIMIT
+        else ""
+    )
+    return (
+        f'<section class="filters"><h2>Evidence · {len(rows)} rows</h2>{controls}'
+        f'<div class="rows">{_evidence(shown)}</div>{cut}</section>'
+    )
+
+
+def _ms(value):
+    """Milliseconds without scientific notation."""
+    return f"{value:.0f}" if value >= 100 or float(value).is_integer() else f"{value:.1f}"
+
+
+def _latency(probes, width=150):
+    """Per-probe response time as an inline chart, scaled from zero."""
+    timed = [(row["elapsed_ms"], row.get("result")) for row in probes if isinstance(row.get("elapsed_ms"), (int, float))]
+    timed = [(ms, result) for ms, result in timed if ms == ms and 0 <= ms < 1e9]
+    if not timed:
+        return ""
+    values = sorted(ms for ms, _ in timed)
+    size = max(1, -(-len(timed) // width))
+    bars = [max(timed[start : start + size]) for start in range(0, len(timed), size)]
+    peak = max(values) or 1
+    step = 600 / len(bars)
+    rects = "".join(
+        f'<rect class="{_css(result or "skipped")}" x="{index * step:.2f}" y="{80 - max(1.5, 78 * ms / peak):.1f}" '
+        f'width="{max(0.6, step - 1):.2f}" height="{max(1.5, 78 * ms / peak):.1f}" rx="1"/>'
+        for index, (ms, result) in enumerate(bars)
+    )
+    stats = (
+        ("MIN", values[0]),
+        ("MEDIAN", values[len(values) // 2]),
+        ("P95", values[min(len(values) - 1, int(len(values) * 0.95))]),
+        ("MAX", values[-1]),
+    )
+    cells = "".join(f"<div><span>{label}</span><b>{_ms(value)} ms</b></div>" for label, value in stats)
+    return (
+        f'<section><h2>Latency · per probe, in request order</h2><div class="stats">{cells}</div>'
+        f'<svg class="chart" viewBox="0 0 600 80" preserveAspectRatio="none" role="img" '
+        f'aria-label="Response time per probe row ({len(timed)}), from {_ms(values[0])} to {_ms(values[-1])} ms">'
+        f"{rects}</svg></section>"
+    )
 
 
 def _matrix(probes):
@@ -168,6 +267,8 @@ def _matrix(probes):
     for row in probes:
         key = (str(row.get("category") or "—"), str(row.get("method") or "—"))
         cells.setdefault(key, Counter())[row.get("result") or "skipped"] += 1
+    hidden = max(0, len(categories) - MATRIX_ROWS), max(0, len(methods) - MATRIX_COLUMNS)
+    categories, methods = categories[:MATRIX_ROWS], methods[:MATRIX_COLUMNS]
     lines = []
     for category in categories:
         line = f'<td class="name">{_e(category)}</td>'
@@ -178,7 +279,12 @@ def _matrix(probes):
             )
             line += f"<td>{marks or '<span class=dim>–</span>'}</td>"
         lines.append(f"<tr>{line}</tr>")
-    return _table(("Category", *methods), lines)
+    more = (
+        f'<p class="dim">{hidden[0]} more categories and {hidden[1]} more deliveries are in the CSV.</p>'
+        if any(hidden)
+        else ""
+    )
+    return _table(("Category", *methods), lines) + more
 
 
 def _groups(rows, limit=12):
@@ -245,6 +351,30 @@ def _changes(changes, limit=200):
     return f"<section><h2>Changes since the previous run</h2>{head}{table}{more}</section>"
 
 
+def _expectations(checks, limit=200):
+    if checks is None:
+        return ""
+    lines = [
+        f'<tr><td class="name">{_e(item["row"].get("name"))}</td>'
+        f'<td class="mono">{_e(item["row"].get("method"))}</td>'
+        f'<td class="soft">{_e(describe(item["rule"]))}</td>'
+        f'<td class="latency_outlier">{_e(item["observed"])}</td></tr>'
+        for item in checks["unmet"][:limit]
+    ]
+    lines += [
+        f'<tr><td class="name">{_e(selector(rule))}</td><td class="dim">—</td>'
+        f'<td class="soft">{_e(describe(rule))}</td><td class="dim">no row to check</td></tr>'
+        for rule in checks["unmatched"][:limit]
+    ]
+    head = (
+        f"<p>Met <b>{checks['met']}</b> · unmet <b>{len(checks['unmet'])}</b> · rules without a matching "
+        f"row <b>{len(checks['unmatched'])}</b>. <span class=\"dim\">An unmet expectation says the response "
+        "differed from what was written, not why.</span></p>"
+    )
+    table = _table(("Probe", "Delivery", "Expected", "Observed"), lines) if lines else ""
+    return f"<section><h2>Expectations</h2>{head}{table}</section>"
+
+
 def html_report(config, outcome, changes=None, ruleset=None):
     """The whole report as one HTML document string."""
     rows = outcome["rows"]
@@ -253,6 +383,12 @@ def html_report(config, outcome, changes=None, ruleset=None):
     signals = Counter(code for row in rows for code in _codes(row))
     notable = [row for row in rows if is_notable(row)]
     meanings = {code: meaning for code, _, meaning in signal_reference(ruleset)}
+    if outcome.get("offline") and ruleset is None:
+        # The thresholds of a saved run are not in its CSV; do not print the defaults as if they were.
+        meanings.update(OFFLINE_MEANINGS)
+    for code in signals:
+        if code.startswith("watch_"):
+            meanings.setdefault(code, "A phrase listed under watch_phrases in the run's rules file is in the sampled body. Informational.")
     cards = (
         ("PROBES", len(probes), ""),
         ("CONTROLS", len(rows) - len(probes), "no_block_signal"),
@@ -279,16 +415,6 @@ def html_report(config, outcome, changes=None, ruleset=None):
         if signal_lines
         else '<p class="dim">No additional signals observed.</p>'
     )
-    if notable:
-        note = (
-            f'<p class="dim">{len(notable) - NOTABLE_LIMIT} more notable rows are in the CSV.</p>'
-            if len(notable) > NOTABLE_LIMIT
-            else ""
-        )
-        notable_block = _evidence(notable[:NOTABLE_LIMIT]) + note
-    else:
-        notable_block = '<p class="dim">Every probe quietly matched its neutral control.</p>'
-    cut = f" The first {ROW_LIMIT} are shown; the CSV has every row." if len(rows) > ROW_LIMIT else ""
     parts = [
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
@@ -300,6 +426,7 @@ def html_report(config, outcome, changes=None, ruleset=None):
         "<header><h1>FIRESTORM</h1>",
         f'<p class="sub">HTTP response observatory · authorized labs · {_e(VERSION)}</p>',
         f'<ul class="meta"><li>Endpoint <code>{_e(config.url)}</code></li>{run}</ul></header>',
+        f'<p class="headline">{_e(headline(rows))}</p>',
         '<div class="boundary"><strong>UNCONFIRMED.</strong> HTTP status, denial text, reflection, header '
         "and baseline differences are observations. Confirmed WAF blocks: not measured. Confirmed "
         "exploits: not measured. There is no effectiveness score, because HTTP observations cannot "
@@ -311,12 +438,12 @@ def html_report(config, outcome, changes=None, ruleset=None):
         f"<section><h2>Observation distribution</h2>{_bars(results.most_common(), len(probes))}</section>",
         f"<section><h2>Signals</h2>{signal_block}</section>",
         "</div>",
+        _latency(probes),
         f"<section><h2>Coverage matrix · category × delivery</h2>{_matrix(probes)}</section>" if probes else "",
         _groups(rows),
         _changes(changes),
-        f"<section><h2>Notable rows · {len(notable)} of {len(rows)}</h2>{notable_block}</section>",
-        f"<section><h2>All rows</h2><details><summary>Show {min(len(rows), ROW_LIMIT)} rows.{cut}</summary>"
-        f"{_evidence(rows[:ROW_LIMIT])}</details></section>",
+        _expectations(outcome.get("expectations")),
+        _filtered_evidence(rows),
         "<footer>This file contains no response bodies, no scripts and loads nothing from the network. "
         "Result glyphs: ⚑ block signal · no block signal ↪ redirect ? ambiguous ⨯ rate limited "
         "✖ server error ⚡ transport error ⊘ skipped.</footer>",

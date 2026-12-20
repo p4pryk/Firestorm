@@ -4,9 +4,12 @@ import argparse
 import fnmatch
 import json
 import math
+import os
 import sys
+from pathlib import Path
 
 from rich.console import Console
+from rich.text import Text
 
 # Preserve the small public helpers used by scripts and regression tests.
 from .engine import BODY_LIMIT as BODY_LIMIT
@@ -17,23 +20,27 @@ from .engine import ProbeClient as ProbeClient
 from .engine import detect_blocked as detect_blocked
 from .engine import send_payload as send_payload
 from .engine import validate_target as validate_target
+from .expectations import has_unmet, load_expectations
 from .fixture import fixture
 from .history import has_changes, load_previous, load_results
 from .packs import PACKS, load_pack
 from .payload_io import _audit_payloads, _load_extra_payloads_file, _merge_extra_payloads
 from .payloads import PAYLOADS
-from .rules import load_ruleset
+from .rules import load_json, load_ruleset
 from .runner import ScanConfig
 from .terminal_ui import (
+    ReportOptions,
     describe_pack,
     print_getting_started,
     print_packs,
     print_plan,
     print_signal_reference,
+    print_trend,
     render_saved,
     report,
     run_terminal,
 )
+from .trend import MAX_RUNS, build_trend, run_labels, trend_json
 
 
 def print_report(results, csv_path=None):
@@ -53,7 +60,7 @@ DEMO_PATHS = {
 }
 
 # A shared file must not widen the scope or pull in further files on its own.
-PROFILE_FORBIDDEN = {"profile", "allow_remote", "help", "version"}
+PROFILE_FORBIDDEN = {"profile", "allow_remote", "help", "version", "trend", "completion"}
 
 
 def profile_arguments(parser, argv):
@@ -64,7 +71,7 @@ def profile_arguments(parser, argv):
     if not path:
         return []
     with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
+        data = load_json(handle, "profile")
     if not isinstance(data, dict):
         raise ValueError("profile: expected a JSON object of option names")
     flags = {action.dest: action for action in parser._actions if action.option_strings}
@@ -103,88 +110,191 @@ def profile_arguments(parser, argv):
     return extra
 
 
+def completion_script(parser, shell):
+    """A completion script for the long options, built from the parser itself."""
+    actions = [action for action in parser._actions if action.option_strings and action.dest != "help"]
+    options = [action.option_strings[0] for action in actions] + ["--help"]
+    if shell == "fish":
+        lines = []
+        for action in actions:
+            text = (action.help or "").replace("'", "").replace("%", "")
+            line = f"complete -c firestorm -l {action.option_strings[0][2:]} -d '{text[:70]}'"
+            if action.choices:
+                line += " -x -a '" + " ".join(str(choice) for choice in action.choices) + "'"
+            elif action.nargs != 0:
+                line += " -r"
+            lines.append(line)
+        return "\n".join(lines) + "\n"
+    choices = "\n".join(
+        f"    {action.option_strings[0]}) COMPREPLY=($(compgen -W \"{' '.join(str(c) for c in action.choices)}\""
+        ' -- "$cur")); return ;;'
+        for action in actions
+        if action.choices
+    )
+    script = f"""_firestorm() {{
+  local cur prev
+  cur="${{COMP_WORDS[COMP_CWORD]}}"
+  prev="${{COMP_WORDS[COMP_CWORD-1]}}"
+  case "$prev" in
+{choices}
+  esac
+  if [[ "$cur" == -* ]]; then
+    COMPREPLY=($(compgen -W "{' '.join(options)}" -- "$cur"))
+  else
+    COMPREPLY=($(compgen -f -- "$cur"))
+  fi
+}}
+complete -o filenames -F _firestorm firestorm
+"""
+    if shell == "zsh":
+        # Meant to be sourced after compinit: source <(firestorm --completion zsh)
+        return "autoload -U +X bashcompinit && bashcompinit\n" + script
+    return script
+
+
+def _refuse_overwrite(parser, inputs, *outputs):
+    """A report must not replace a file the same command reads."""
+    sources = {os.path.realpath(path) for path in inputs}
+    for path in outputs:
+        if path and os.path.realpath(path) in sources:
+            parser.error(f"{path} is read by this command; choose another output path")
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(
         prog="firestorm",
+        usage="firestorm (--url URL | --demo | --from-csv FILE | --trend CSV CSV ...) [options]",
         description="Firestorm: HTTP observations, not exploit validation",
+        epilog="Exit codes: 0 no error recorded (not a security pass), 1 a 429, transport or server error, "
+        "2 invalid input or output, 3 a change with --fail-on-change, 4 an unmet expectation, "
+        "130 interrupted. Run with no arguments for a getting-started screen.",
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"firestorm {VERSION}")
-    parser.add_argument("--url", help="Exact HTTP(S) lab endpoint (literal loopback by default)")
-    parser.add_argument("--host", help="Legacy literal IP/hostname; prefer --url")
-    parser.add_argument("--port", type=int, default=80)
-    parser.add_argument(
-        "--allow-remote", action="store_true", help="Explicitly permit an authorized remote lab"
-    )
-    parser.add_argument("--block-status", help="Comma-separated status signals; never confirms WAF action")
-    parser.add_argument("--timeout", type=float, default=5)
-    parser.add_argument("--interval", type=float, default=0.2, help="Minimum seconds between request starts")
-    parser.add_argument("--max-requests", type=int, default=100)
-    parser.add_argument("--category", action="append", help="Select a category; repeatable")
-    parser.add_argument("--probe", action="append", help="Keep inputs whose name matches this glob; repeatable")
-    parser.add_argument(
-        "--delivery", action="append", help="Keep only this delivery, e.g. GET+Query; repeatable"
-    )
-    parser.add_argument("--dry-run", action="store_true", help="Show the planned requests and send nothing")
-    parser.add_argument(
-        "--table",
-        choices=("auto", "all", "notable", "none"),
-        default="auto",
-        help="Evidence rows to print; the CSV always has every row",
-    )
-    parser.add_argument("--markdown", help="Also write a Markdown summary to this path")
-    parser.add_argument("--html", help="Also write a self-contained HTML report to this path")
-    parser.add_argument(
-        "--from-csv", help="Render a saved results CSV again (with --compare, --html ...); sends nothing"
-    )
-    parser.add_argument(
-        "--fail-on-change", action="store_true", help="With --compare: exit 3 if anything changed"
-    )
-    parser.add_argument("--payloads-only", help="Use only this JSON/CSV/TXT input file")
-    parser.add_argument("--extra-payloads", action="append", default=[])
-    parser.add_argument("--audit-payloads", action="store_true")
-    parser.add_argument("--pack", default="core", choices=(*PACKS, "core", "research", "legacy"))
-    parser.add_argument("--no-baseline", action="store_true", help="Disable neutral controls")
-    parser.add_argument(
+    add = parser.add_argument_group("target").add_argument
+    add("--url", help="Exact HTTP(S) lab endpoint (literal loopback by default)")
+    add("--host", help="Legacy literal IP/hostname; prefer --url")
+    add("--port", type=int, default=80, help="Port for --host; default 80")
+    add("--allow-remote", action="store_true", help="Explicitly permit an authorized remote lab")
+    add("--demo", action="store_true", help="Run a pack against the built-in loopback fixture; no target needed")
+
+    add = parser.add_argument_group("what to send").add_argument
+    add("--pack", default="core", choices=(*PACKS, "core", "research", "legacy"), help="Probe pack; default core")
+    add("--category", action="append", help="Select a category; repeatable")
+    add("--probe", action="append", help="Keep inputs whose name matches this glob; repeatable")
+    add("--delivery", action="append", help="Keep only this delivery, e.g. GET+Query; repeatable")
+    add("--payloads-only", help="Use only this JSON/CSV/TXT input file")
+    add("--extra-payloads", action="append", default=[], help="Add inputs from this file; repeatable")
+    add("--dry-run", action="store_true", help="Show the planned requests and send nothing")
+
+    add = parser.add_argument_group("limits").add_argument
+    add("--max-requests", type=int, default=100, help="Request budget, controls included; default 100")
+    add("--max-time", type=float, help="Stop starting new requests after this many seconds; default no limit")
+    add("--interval", type=float, default=0.2, help="Minimum seconds between request starts; default 0.2")
+    add("--timeout", type=float, default=5, help="Seconds to wait for one response; default 5")
+
+    add = parser.add_argument_group("controls and rules").add_argument
+    add("--no-baseline", action="store_true", help="Disable neutral controls")
+    add(
         "--control-samples",
         type=int,
         default=1,
         help="Send each neutral control 1-5 times to measure its own stability",
     )
-    parser.add_argument("--rules", help="JSON file with extra denial phrases and signal thresholds")
-    parser.add_argument("--compare", help="Earlier Firestorm CSV; report what changed since that run")
-    parser.add_argument("--json", help="Also write a machine-readable JSON report to this path")
-    parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Run a pack against the built-in loopback fixture; no target needed",
+    add(
+        "--repeat",
+        type=int,
+        default=1,
+        help="Send each probe delivery 1-5 times and record whether the responses agree",
     )
-    parser.add_argument("--list-packs", action="store_true", help="Show the shipped packs and exit")
-    parser.add_argument("--describe", action="store_true", help="Show every input of --pack and exit")
-    parser.add_argument(
-        "--explain-signals", action="store_true", help="Show what each signal means (with --rules applied)"
+    add("--block-status", help="Comma-separated status signals; never confirms WAF action")
+    add("--rules", help="JSON file with extra denial phrases and signal thresholds")
+
+    add = parser.add_argument_group("checks").add_argument
+    add("--expect", help="JSON file of expected observations per probe; exit 4 when one is unmet")
+    add("--compare", help="Earlier Firestorm CSV; report what changed since that run")
+    add("--fail-on-change", action="store_true", help="With --compare or --trend: exit 3 if anything changed")
+
+    add = parser.add_argument_group("output").add_argument
+    add(
+        "--table",
+        choices=("auto", "all", "notable", "none"),
+        default="auto",
+        help="Evidence rows to print; the CSV always has every row",
     )
-    parser.add_argument("--save-terminal", help="Save the terminal rendering as SVG, or HTML for .html")
-    parser.add_argument("--profile", help="JSON file of option defaults; command-line options win")
-    parser.add_argument("--plain", action="store_true", help="Disable terminal colors")
-    parser.add_argument("--csv", default="firestorm-results.csv")
-    parser.add_argument("--no-csv", action="store_true")
+    add("--quiet", action="store_true", help="Print the one-line summary and any checks, not the full report")
+    add("--explain", action="append", type=int, metavar="ROW", help="Describe this row number in words; repeatable")
+    add("--plain", action="store_true", help="Disable terminal colors")
+    add("--csv", default="firestorm-results.csv", help="Results CSV path; default firestorm-results.csv")
+    add("--no-csv", action="store_true", help="Do not write the results CSV")
+    add("--json", help="Also write a machine-readable JSON report to this path")
+    add("--markdown", help="Also write a Markdown summary to this path")
+    add("--html", help="Also write a self-contained HTML report to this path")
+    add("--junit", help="Also write JUnit XML for --expect and --compare checks to this path")
+    add("--save-terminal", help="Save the terminal rendering as SVG, or HTML for .html")
+
+    add = parser.add_argument_group("saved runs (nothing is sent)").add_argument
+    add("--from-csv", help="Render a saved results CSV again (with --compare, --expect, --html ...)")
+    add(
+        "--trend",
+        nargs="+",
+        metavar="CSV",
+        help="Line up 2-20 saved results CSVs, oldest first, and list deliveries that changed",
+    )
+
+    add = parser.add_argument_group("reference (nothing is sent)").add_argument
+    add("--list-packs", action="store_true", help="Show the shipped packs and exit")
+    add("--describe", action="store_true", help="Show every input of --pack and exit")
+    add("--explain-signals", action="store_true", help="Show what each signal means (with --rules applied)")
+    add("--audit-payloads", action="store_true", help="Print a JSON audit of the legacy corpus and exit")
+    add("--completion", choices=("bash", "zsh", "fish"), help="Print a shell completion script and exit")
+    add("--profile", help="JSON file of option defaults; command-line options win")
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         argv = profile_arguments(parser, argv) + argv
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     args = parser.parse_args(argv)
+    if args.completion:
+        print(completion_script(parser, args.completion), end="")
+        raise SystemExit(0)
+    if args.trend:
+        allowed = {"trend", "json", "save_terminal", "fail_on_change", "plain", "profile", "help", "version"}
+        others = [
+            action.option_strings[0]
+            for action in parser._actions
+            if action.option_strings
+            and action.dest not in allowed
+            and getattr(args, action.dest, None) != parser.get_default(action.dest)
+        ]
+        if others:
+            parser.error(
+                "--trend only reads saved CSVs; it accepts --json, --save-terminal, --fail-on-change and "
+                "--plain, not " + ", ".join(others)
+            )
+        if not 2 <= len(args.trend) <= MAX_RUNS:
+            parser.error(f"--trend needs between 2 and {MAX_RUNS} results CSVs after one --trend")
+        _refuse_overwrite(parser, args.trend, args.json, args.save_terminal)
+        return args
     if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
         return args
     if args.from_csv:
         sending = ("url", "host", "allow_remote", "demo", "dry_run", "payloads_only", "extra_payloads")
         if any(getattr(args, name) for name in sending):
             parser.error("--from-csv sends nothing; do not combine it with a target, inputs or --dry-run")
+        # Options that shape a live run would be silently ignored here; say so instead.
+        live = ("category", "probe", "delivery", "block_status", "no_baseline", "pack", "repeat")
+        live += ("control_samples", "max_requests", "max_time", "timeout", "interval", "port")
+        ignored = [name for name in live if getattr(args, name) != parser.get_default(name)]
+        if ignored:
+            names = ", ".join("--" + name.replace("_", "-") for name in ignored)
+            parser.error(f"--from-csv renders the saved rows as they are; {names} applies only to a live run")
         if args.fail_on_change and not args.compare:
             parser.error("--fail-on-change needs --compare")
         if not any(item == "--csv" or item.startswith("--csv=") for item in argv):
             args.no_csv = True
+        inputs = [path for path in (args.from_csv, args.compare, args.expect, args.rules) if path]
+        _refuse_overwrite(parser, inputs, args.json, args.html, args.markdown, args.junit, args.save_terminal)
         return args
     if args.demo:
         if args.url or args.host or args.allow_remote:
@@ -220,9 +330,11 @@ def parse_args(argv):
             or args.interval < 0
             or args.max_requests <= 0
             or not 1 <= args.control_samples <= 5
+            or not 1 <= args.repeat <= 5
+            or (args.max_time is not None and not (math.isfinite(args.max_time) and args.max_time > 0))
         ):
             raise ValueError(
-                "timeout/budget must be positive, interval nonnegative and control samples 1-5; "
+                "timeout/budget/max-time must be positive, interval nonnegative, control samples and repeat 1-5; "
                 "values must be finite"
             )
         args.block_status = (
@@ -282,27 +394,41 @@ def run(args):
         console = Console(color_system=None if args.plain else "auto", highlight=False)
         describe_pack(console, args.pack, load_pack(args.pack))
         return 0
+    if args.trend:
+        try:
+            labels = run_labels(args.trend)
+            trend = build_trend([(label, load_results(path)) for label, path in zip(labels, args.trend)])
+            if args.json:
+                Path(args.json).write_text(trend_json(trend), encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"Input/output error: {exc}", file=sys.stderr)
+            return 2
+        console = Console(
+            record=bool(args.save_terminal), color_system=None if args.plain else "auto", highlight=False
+        )
+        print_trend(console, trend)
+        if args.json:
+            console.print("[dim]JSON saved:[/]", Text(str(args.json)))
+        try:
+            if args.save_terminal and args.save_terminal.lower().endswith((".html", ".htm")):
+                console.save_html(args.save_terminal, inline_styles=True)
+            elif args.save_terminal:
+                console.save_svg(args.save_terminal, title="Firestorm · trend across saved runs")
+        except OSError as exc:
+            print(f"Input/output error: {exc}", file=sys.stderr)
+            return 2
+        return 3 if args.fail_on_change and trend["flips"] else 0
     if args.from_csv:
         try:
             rows = load_results(args.from_csv)
             previous = load_previous(args.compare) if args.compare else None
-            outcome = render_saved(
-                rows,
-                args.from_csv,
-                None if args.no_csv else args.csv,
-                args.plain,
-                args.save_terminal,
-                previous=previous,
-                json_path=args.json,
-                table=args.table,
-                markdown_path=args.markdown,
-                html_path=args.html,
-                ruleset=load_ruleset(args.rules) if args.rules else None,
-            )
+            options = _report_options(args, previous, load_expectations(args.expect) if args.expect else None)
+            ruleset = load_ruleset(args.rules) if args.rules else None
+            outcome = render_saved(rows, args.from_csv, options, ruleset)
         except (OSError, ValueError) as exc:
             print(f"Input/output error: {exc}", file=sys.stderr)
             return 2
-        return 3 if args.fail_on_change and has_changes(outcome["changes"]) else 0
+        return _checks_code(args, outcome)
     try:
         notes = []
         if args.payloads_only:
@@ -349,26 +475,19 @@ def run(args):
             control_samples=args.control_samples,
             rules=load_ruleset(args.rules) if args.rules else None,
             only_deliveries=args.delivery,
+            repeat=args.repeat,
+            max_time=args.max_time,
         )
+        # Read the earlier run first: --compare and --csv may name the same file. Both files
+        # are read before a dry run too, so a plan that passes is a run that can start.
+        previous = load_previous(args.compare) if args.compare else None
+        expectations = load_expectations(args.expect) if args.expect else None
         if args.dry_run:
             console = Console(color_system=None if args.plain else "auto", highlight=False)
             if not print_plan(console, config, corpus):
                 raise ValueError("no delivery matches the selection")
             return 0
-        # Read the earlier run first: --compare and --csv may name the same file.
-        previous = load_previous(args.compare) if args.compare else None
-        outcome = run_terminal(
-            config,
-            corpus,
-            None if args.no_csv else args.csv,
-            args.plain,
-            args.save_terminal,
-            previous=previous,
-            json_path=args.json,
-            table=args.table,
-            markdown_path=args.markdown,
-            html_path=args.html,
-        )
+        outcome = run_terminal(config, corpus, _report_options(args, previous, expectations))
     except KeyboardInterrupt:
         print("\nInterrupted while preparing terminal output.", file=sys.stderr)
         return 130
@@ -378,9 +497,35 @@ def run(args):
     if outcome["stop_reason"] == "cancelled":
         return 130
     if outcome["stop_reason"] == "rate_limited" or any(
-        row["result"] in {"transport_error", "server_error"} for row in outcome["rows"]
+        row["result"] in {"transport_error", "server_error"}
+        or "attempt_error" in (row.get("signals") or "").split(";")
+        for row in outcome["rows"]
     ):
         return 1
+    return _checks_code(args, outcome)
+
+
+def _report_options(args, previous, expectations):
+    return ReportOptions(
+        csv_path=None if args.no_csv else args.csv,
+        plain=args.plain,
+        screenshot=args.save_terminal,
+        previous=previous,
+        json_path=args.json,
+        table=args.table,
+        markdown_path=args.markdown,
+        html_path=args.html,
+        expectations=expectations,
+        junit_path=args.junit,
+        quiet=args.quiet,
+        explain=args.explain,
+    )
+
+
+def _checks_code(args, outcome):
+    """Exit 4 for an unmet expectation, then 3 for a change, else 0."""
+    if has_unmet(outcome.get("expectations")):
+        return 4
     return 3 if args.fail_on_change and has_changes(outcome["changes"]) else 0
 
 

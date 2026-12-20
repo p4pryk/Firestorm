@@ -17,7 +17,16 @@ from pathlib import Path
 import main
 from firestorm import rules
 from firestorm.engine import transport_signal
-from firestorm.history import diff_runs, is_notable, json_report, load_previous, markdown_report
+from firestorm.expectations import evaluate, has_unmet, load_expectations
+from firestorm.history import (
+    diff_runs,
+    headline,
+    is_notable,
+    json_report,
+    load_previous,
+    load_results,
+    markdown_report,
+)
 from firestorm.html_report import html_report
 from firestorm.runner import (
     ScanConfig,
@@ -29,6 +38,7 @@ from firestorm.runner import (
     run_scan,
     schedule,
 )
+from firestorm.trend import build_trend
 from tests.fixture import fixture
 
 CORPUS = {"lab": [{"name": "marker", "value": "firestorm-marker"}]}
@@ -138,7 +148,8 @@ class RuleFileTests(FixtureCase):
         watched = run_scan(ScanConfig(self.url, interval=0, rules=ruleset), CORPUS)["rows"]
         self.assertEqual([row["result"] for row in plain], [row["result"] for row in watched])
         self.assertTrue(all(row["signals"] == "watch_lab_page" for row in watched))
-        self.assertTrue(is_notable(watched[-1]))
+        # The control carries the phrase too, so it must not make every row notable.
+        self.assertFalse(is_notable(watched[-1]))
         self.assertEqual(rules.signal_label("watch_lab_page"), "watch: lab page")
         codes = [code for code, _, _ in rules.signal_reference(ruleset)]
         self.assertIn("watch_absent", codes)
@@ -683,6 +694,332 @@ class ReviewRegressionTests(FixtureCase):
         self.assertEqual(changes["controls_unpaired"], 3)
 
 
+class ExpectationTests(FixtureCase):
+    def write(self, directory, data, name="expect.json"):
+        path = Path(directory) / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return str(path)
+
+    def test_met_unmet_and_unmatched_rules(self):
+        rows = run_scan(ScanConfig(self.url + "deny", interval=0), CORPUS)["rows"]
+        with tempfile.TemporaryDirectory() as directory:
+            data = [
+                {"probe": "mark*", "status": [403], "signals": ["auth_challenge"]},
+                {"probe": "marker", "delivery": "get+query", "result": "block_signal", "not_signals": "auth_challenge"},
+                {"probe": "absent_*", "result": "skipped"},
+                {"probe": "*", "category": "other", "status": 200},
+            ]
+            checks = evaluate(load_expectations(self.write(directory, data)), rows)
+        self.assertEqual((checks["rules"], checks["met"], len(checks["unmet"])), (4, 3, 1))
+        self.assertEqual([rule["index"] for rule in checks["unmatched"]], [3, 4])
+        self.assertEqual(checks["unmet"][0]["observed"], "result ambiguous; has auth_challenge")
+        marks = {row["method"]: row["expectation"] for row in rows if row["phase"] == "probe"}
+        self.assertEqual(marks, {"GET+Query": "unmet", "POST+Form": "met", "POST+JSON": "met"})
+        self.assertTrue(all(row["expectation"] is None for row in rows if row["phase"] == "baseline"))
+        self.assertTrue(has_unmet(checks))
+        self.assertFalse(has_unmet(None))
+
+    def test_invalid_expectation_files_are_rejected(self):
+        bad = (
+            {},
+            [],
+            [{"probe": "x"}],
+            [{"result": "block_signal"}],
+            [{"probe": "x", "result": "blocked"}],
+            [{"probe": "x", "status": "403"}],
+            [{"probe": "x", "status": True}],
+            [{"probe": "x", "status": 99}],
+            [{"probe": "x", "signals": ["bad code!"]}],
+            [{"probe": "x", "delivery": "PUT", "status": 200}],
+            [{"probe": "x", "status": 200, "extra": 1}],
+            [{"probe": "x", "comparison": "control"}],
+            [{"probe": "x", "result": []}],
+            ["text"],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for data in bad:
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    load_expectations(self.write(directory, data))
+
+    def test_cli_exit_codes_and_exports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            met = self.write(directory, {"expectations": [{"probe": "*", "status": 403, "note": "lab denies"}]})
+            base = ["--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--plain", "--no-csv"]
+            code, out, _ = self.cli(*base, "--expect", met, "--table", "none")
+            self.assertEqual(code, 0)
+            self.assertIn("met 8   ·   unmet 0", out)
+            unmet = self.write(directory, [{"probe": "cookie_*", "status": 200}, {"probe": "nothing", "status": 200}], "u.json")
+            saved, report_json = Path(directory) / "r.csv", Path(directory) / "r.json"
+            args = ["--expect", unmet, "--json", str(report_json), "--markdown", str(Path(directory) / "r.md")]
+            code, out, _ = self.cli(*base[:-1], "--csv", str(saved), *args, "--html", str(Path(directory) / "r.html"))
+            self.assertEqual(code, 4)
+            self.assertIn("no row to check", out)
+            data = json.loads(report_json.read_text(encoding="utf-8"))["expectations"]
+            self.assertEqual((data["met"], len(data["unmet"]), len(data["unmatched"])), (0, 1, 1))
+            self.assertEqual(data["unmet"][0]["observed"], "HTTP 403")
+            self.assertIn("## Expectations", (Path(directory) / "r.md").read_text(encoding="utf-8"))
+            self.assertIn("<h2>Expectations</h2>", (Path(directory) / "r.html").read_text(encoding="utf-8"))
+            marks = [row["expectation"] for row in csv.DictReader(io.StringIO(saved.read_text(encoding="utf-8")))]
+            self.assertEqual(marks.count("unmet"), 1)
+            # The same check works later, on the saved file, without sending anything.
+            hits = len(self.server.hits)
+            self.assertEqual(self.cli("--from-csv", str(saved), "--expect", unmet, "--plain")[0], 4)
+            self.assertEqual(self.cli("--from-csv", str(saved), "--expect", met, "--plain")[0], 0)
+            self.assertEqual(len(self.server.hits), hits)
+
+    def test_bad_expectations_stop_before_any_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write(directory, [{"probe": "x"}])
+            hits = len(self.server.hits)
+            code, _, err = self.cli("--url", self.url, "--expect", path, "--plain", "--no-csv")
+        self.assertEqual(code, 2)
+        self.assertIn("expectations: entry 1", err)
+        self.assertEqual(len(self.server.hits), hits)
+
+    def test_shipped_example_is_met_by_the_demo(self):
+        code, out, _ = self.cli("--demo", "--plain", "--table", "none", "--expect", "examples/expectations.example.json")
+        self.assertEqual(code, 1)  # the demo pack ends on HTTP 429 by design
+        self.assertIn("unmet 0   ·   rules without a matching row 0", out)
+
+
+class RepeatTests(FixtureCase):
+    def test_repeat_counts_agreement_and_spends_budget(self):
+        result = run_scan(ScanConfig(self.url, interval=0, repeat=3), CORPUS)
+        probes = [row for row in result["rows"] if row["phase"] == "probe"]
+        self.assertEqual({(row["attempts"], row["attempts_agree"]) for row in probes}, {(3, 3)})
+        self.assertTrue(all("inconsistent" not in (row["signals"] or "") for row in probes))
+        self.assertEqual(result["requests"], 3 + 3 * 3)
+        self.assertEqual((result["planned"], result["stop_reason"]), (12, "completed"))
+        self.assertEqual(len(result["rows"]), 6)
+        self.assertTrue(all(row["attempts"] is None for row in result["rows"] if row["phase"] == "baseline"))
+
+    def test_disagreeing_attempts_raise_the_inconsistent_signal(self):
+        result = run_scan(ScanConfig(self.url + "flaky", interval=0, repeat=3), CORPUS)
+        probes = [row for row in result["rows"] if row["phase"] == "probe"]
+        self.assertTrue(probes)
+        for row in probes:
+            self.assertEqual(row["attempts"], 3)
+            self.assertLess(row["attempts_agree"], 3)
+            self.assertIn("inconsistent", row["signals"].split(";"))
+            self.assertTrue(is_notable(row))
+
+    def test_repeats_stop_at_the_budget_and_plan_matches(self):
+        config = ScanConfig(self.url, interval=0, repeat=3, max_requests=5)
+        result = run_scan(config, CORPUS)
+        probes = [row for row in result["rows"] if row["phase"] == "probe"]
+        self.assertEqual((result["requests"], result["stop_reason"]), (5, "budget_reached"))
+        self.assertEqual([row["attempts"] for row in probes], [3])
+        steps = schedule(CORPUS, repeat=3)
+        self.assertEqual([step.get("attempt") for step in steps[:4]], [None, 1, 2, 3])
+        self.assertEqual(planned_requests(CORPUS, repeat=3), 12)
+
+    def test_repeat_option_is_validated_and_shown_in_the_plan(self):
+        self.assertEqual(self.cli("--url", self.url, "--repeat", "6")[0], 2)
+        hits = len(self.server.hits)
+        code, out, _ = self.cli("--url", self.url, "--pack", "reflection", "--repeat", "2", "--dry-run", "--plain")
+        self.assertEqual(code, 0)
+        self.assertIn("repeat 2", out)
+        self.assertEqual(len(self.server.hits), hits)
+
+    def test_without_repeat_the_new_columns_stay_empty(self):
+        rows = run_scan(ScanConfig(self.url, interval=0), CORPUS)["rows"]
+        self.assertTrue(all(row["attempts"] is None and row["attempts_agree"] is None for row in rows))
+        self.assertTrue(csv_text(rows).splitlines()[0].endswith("response_group,attempts,attempts_agree,expectation"))
+
+
+class TrendTests(FixtureCase):
+    def runs(self, directory):
+        paths = []
+        for index, status in enumerate(("403", "499", "403"), 1):
+            path = str(Path(directory) / f"run{index}.csv")
+            self.cli("--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--csv", path,
+                     "--plain", "--table", "none", "--block-status", status)
+            paths.append(path)
+        return paths
+
+    def test_trend_lists_deliveries_that_changed_and_sends_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = self.runs(directory)
+            hits, report_json = len(self.server.hits), Path(directory) / "t.json"
+            code, out, err = self.cli("--trend", *paths, "--plain", "--json", str(report_json))
+            data = json.loads(report_json.read_text(encoding="utf-8"))
+            gate = self.cli("--trend", *paths, "--plain", "--fail-on-change")[0]
+            same = self.cli("--trend", paths[0], paths[0], "--plain", "--fail-on-change")
+        self.assertEqual((code, err, gate, same[0]), (0, "", 3, 0))
+        self.assertEqual(len(self.server.hits), hits)
+        self.assertIn("deliveries that changed: 8", out)
+        self.assertIn("⚑403", out)
+        self.assertIn("?403", out)
+        self.assertIn("Every delivery kept its status and result", same[1])
+        self.assertEqual(len(data["changing_deliveries"]), 8)
+        self.assertEqual(data["changing_deliveries"][0]["transitions"], 2)
+        self.assertEqual([run["label"] for run in data["runs"]], ["run1.csv", "run2.csv", "run3.csv"])
+
+    def test_trend_marks_missing_deliveries_and_orders_by_transitions(self):
+        row = {"phase": "probe", "category": "c", "method": "GET+Query"}
+        first = [{**row, "name": "a", "status": 200, "result": "no_block_signal"}]
+        second = [{**row, "name": "a", "status": 403, "result": "ambiguous"},
+                  {**row, "name": "b", "status": 200, "result": "no_block_signal"}]
+        trend = build_trend([("1", first), ("2", second), ("3", first)])
+        self.assertEqual([(item["name"], item["transitions"]) for item in trend["flips"]], [("a", 2), ("b", 2)])
+        self.assertEqual(trend["flips"][1]["states"], [None, ("200", "no_block_signal"), None])
+        self.assertEqual(trend["stable"], 0)
+
+    def test_trend_argument_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = self.runs(directory)[:2]
+            self.assertEqual(self.cli("--trend", paths[0])[0], 2)
+            self.assertEqual(self.cli("--trend", *paths, "--url", self.url)[0], 2)
+            self.assertEqual(self.cli("--trend", *paths, "--html", "x.html")[0], 2)
+            self.assertEqual(self.cli("--trend", paths[0], "README.md", "--plain")[0], 2)
+            self.assertEqual(self.cli("--trend", *[paths[0]] * 21)[0], 2)
+
+
+class HeadlineAndQuietTests(FixtureCase):
+    def test_headline_counts_and_wording(self):
+        row = {"phase": "probe", "result": "no_block_signal", "comparison": "same_sample"}
+        self.assertEqual(headline([]), "No probe was sent, so there is nothing to compare.")
+        self.assertEqual(headline([{**row, "result": "skipped"}]), "No probe was sent, so there is nothing to compare.")
+        self.assertEqual(
+            headline([row]),
+            "0 of 1 compared probe row got a different response than its neutral control. "
+            "These are observations; nothing is confirmed.",
+        )
+        rows = [row, {**row, "comparison": "different_sample", "result": "block_signal"},
+                {**row, "comparison": "unavailable", "result": "server_error"},
+                {"phase": "baseline", "result": "block_signal", "comparison": "control"}]
+        self.assertEqual(
+            headline(rows),
+            "1 of 2 compared probe rows got a different response than their neutral control; "
+            "1 could not be compared; 1 carries a block signal; 1 ended in an error or rate limit. "
+            "These are observations; nothing is confirmed.",
+        )
+        self.assertIn("could not be compared", headline([{**row, "comparison": "baseline_inconclusive"}]))
+
+    def test_quiet_prints_the_headline_and_still_writes_exports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = Path(directory) / "r.csv"
+            code, out, _ = self.cli("--url", self.url + "echo", "--pack", "reflection", "--interval", "0",
+                                    "--plain", "--quiet", "--csv", str(saved))
+            rows = saved.read_text(encoding="utf-8").count("\n") - 1
+            full = self.cli("--from-csv", str(saved), "--plain")[1]
+        self.assertEqual((code, rows), (0, 13))
+        self.assertIn("nothing is confirmed", out)
+        self.assertIn("--quiet", out)
+        self.assertNotIn("RUN SUMMARY", out)
+        self.assertNotIn("EVIDENCE BOUNDARY", out)
+        self.assertIn("RUN SUMMARY", full)
+        self.assertIn("nothing is confirmed", full)
+
+    def test_rows_show_repeat_agreement_and_unmet_expectations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            expect = Path(directory) / "e.json"
+            expect.write_text(json.dumps([{"probe": "*", "status": 200}]), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                os.environ["COLUMNS"] = "140"
+                try:
+                    main.main(["--url", self.url + "flaky", "--pack", "reflection", "--interval", "0", "--plain",
+                               "--no-csv", "--repeat", "2", "--expect", str(expect), "--delivery", "GET+Cookie"])
+                finally:
+                    del os.environ["COLUMNS"]
+        self.assertIn("1/2 agree", out.getvalue())
+        self.assertIn("inconsistent", out.getvalue())
+
+
+class CompletionTests(unittest.TestCase):
+    def script(self, shell):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as raised:
+            main.main(["--completion", shell])
+        self.assertEqual(raised.exception.code, 0)
+        return out.getvalue()
+
+    def test_scripts_list_every_long_option(self):
+        bash, zsh, fish = (self.script(shell) for shell in ("bash", "zsh", "fish"))
+        for option in ("--url", "--expect", "--from-csv", "--trend", "--html", "--allow-remote"):
+            self.assertIn(option, bash)
+            self.assertIn(f"-l {option[2:]} ", fish)
+        self.assertIn("complete -o filenames -F _firestorm firestorm", bash)
+        self.assertIn("auto all notable none", bash)
+        self.assertTrue(zsh.startswith("autoload -U +X bashcompinit"))
+        self.assertIn("-x -a 'bash zsh fish'", fish)
+
+    @unittest.skipUnless(os.path.exists("/bin/bash"), "bash not available")
+    def test_bash_script_is_valid_and_completes(self):
+        command = self.script("bash") + '\nCOMP_WORDS=(firestorm --ta); COMP_CWORD=1; _firestorm; echo "${COMPREPLY[*]}"\n'
+        command += 'COMP_WORDS=(firestorm --table n); COMP_CWORD=2; _firestorm; echo "${COMPREPLY[*]}"\n'
+        run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True, check=False, timeout=20)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(run.stdout.split("\n")[:2], ["--table", "notable none"])
+
+
+class DashboardStateTests(FixtureCase):
+    def test_dashboard_tracks_signals_latency_and_differences(self):
+        from rich.console import Console
+
+        from firestorm.terminal_ui import LiveDashboard
+
+        console = Console(width=110, height=40, force_terminal=True, color_system=None, file=io.StringIO())
+        config = ScanConfig(self.url + "deny", interval=0, block_status={403})
+        dashboard = LiveDashboard(console, config, 6)
+        run_scan(ScanConfig(self.url, interval=0), CORPUS, on_row=dashboard.update)
+        run_scan(ScanConfig(self.url + "echo", interval=0), CORPUS, on_row=dashboard.update)
+        console.print(dashboard._render())
+        frame = console.file.getvalue()
+        self.assertEqual((dashboard.compared, dashboard.differing), (6, 3))
+        self.assertEqual(dashboard.signals["reflected"], 3)
+        self.assertEqual(len(dashboard.latency), 6)
+        self.assertIn("differs from control", frame)
+        self.assertIn("3/6", frame)
+        self.assertIn("● reflected", frame)
+
+
+class ExplainTests(FixtureCase):
+    def test_explain_describes_a_row_live_and_offline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = str(Path(directory) / "r.csv")
+            code, out, _ = self.cli("--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--plain",
+                                    "--quiet", "--csv", saved, "--explain", "2", "--explain", "1", "--explain", "99")
+            offline = self.cli("--from-csv", saved, "--plain", "--quiet", "--explain", "2")[1]
+        self.assertEqual(code, 0)
+        for text in ("ROW 2 EXPLAINED", "inert_markup_marker", "auth challenge", "HTTP 401/403/406",
+                     "control inconclusive", "same status and body sample as 12 other rows",
+                     "ROW 1 EXPLAINED", "neutral control", "--explain 99: no row with that number (1-13)"):
+            self.assertIn(text, out)
+        self.assertIn("ROW 2 EXPLAINED", offline)
+
+    def test_offline_explanation_does_not_claim_default_thresholds(self):
+        from rich.console import Console
+
+        from firestorm.terminal_ui import explain_panel
+
+        row = {"id": 1, "phase": "probe", "name": "n", "result": "no_block_signal", "signals": "body_divergence;watch_x"}
+        console = Console(width=200, color_system=None, file=io.StringIO())
+        console.print(explain_panel([row], 1, offline=True))
+        console.print(explain_panel([row], 1))
+        text = console.file.getvalue()
+        self.assertIn("the divergence ratio the run used", text)
+        self.assertIn("below 0.90", text)
+        self.assertIn("watch_phrases", text)
+        self.assertIsNone(explain_panel([row], 2))
+
+
+class TimeLimitTests(FixtureCase):
+    def test_time_limit_stops_between_requests(self):
+        config = ScanConfig(self.url, interval=0.2, max_time=0.3)
+        result = run_scan(config, {"lab": [{"name": f"m{i}", "value": f"firestorm-{i}"} for i in range(6)]})
+        self.assertEqual(result["stop_reason"], "time_limit_reached")
+        self.assertLess(result["requests"], result["planned"])
+        self.assertLess(result["elapsed_seconds"], 1.5)
+        self.assertTrue(all(row["result"] != "skipped" for row in result["rows"]))
+
+    def test_generous_limit_completes_and_bad_values_are_rejected(self):
+        self.assertEqual(run_scan(ScanConfig(self.url, interval=0, max_time=60), CORPUS)["stop_reason"], "completed")
+        for value in ("0", "-1", "nan", "inf"):
+            with self.subTest(value=value):
+                self.assertEqual(self.cli("--url", self.url, "--max-time", value)[0], 2)
+
+
 class HtmlAndOfflineTests(FixtureCase):
     def demo_run(self, directory, name, *extra):
         path = str(Path(directory) / name)
@@ -712,7 +1049,11 @@ class HtmlAndOfflineTests(FixtureCase):
             page = Path(directory) / "r.html"
             self.demo_run(directory, "a.csv", "--html", str(page))
             text = page.read_text(encoding="utf-8")
-        self.assertIn("Notable rows", text)
+        self.assertIn('id="f-notable" checked', text)
+        self.assertIn('id="f-ambiguous"', text)
+        self.assertNotIn('id="f-block_signal"', text)
+        self.assertIn("<svg", text)
+        self.assertIn("Latency", text)
         self.assertIn("Coverage matrix", text)
         self.assertIn("auth challenge", text)
 
@@ -771,6 +1112,324 @@ class HtmlAndOfflineTests(FixtureCase):
             code, out, err = self.cli("--from-csv", str(path), "--plain")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("[/x]", out)
+
+
+class SecondReviewTests(FixtureCase):
+    """Defects found by an independent review of 3.9.0."""
+
+    def saved(self, directory, text, name="r.csv"):
+        path = Path(directory) / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def test_wide_saved_file_keeps_the_matrix_bounded(self):
+        lines = ["name,method,result,category"]
+        lines += [f"n{i},M{i},no_block_signal,c{i}" for i in range(1500)]
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "r.html"
+            started = time.monotonic()
+            code, out, _ = self.cli("--from-csv", self.saved(directory, "\n".join(lines) + "\n"), "--plain",
+                                    "--table", "none", "--html", str(page))
+            size = page.stat().st_size
+        self.assertEqual(code, 0)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertIn("more categories", out)
+        self.assertLess(size, 3_000_000)
+
+    def test_control_characters_never_reach_the_terminal_or_exports(self):
+        text = "name,method,result,signals\nevil\x1b[2J\x1b]0;x\x07,GET+Query,block_signal,watch_\x1b[41mx\n"
+        with tempfile.TemporaryDirectory() as directory:
+            again = Path(directory) / "again.csv"
+            code, out, _ = self.cli("--from-csv", self.saved(directory, text), "--plain", "--csv", str(again))
+            self.assertEqual(code, 0)
+            self.assertNotIn("\x1b", out)
+            self.assertNotIn("\x07", out)
+            self.assertNotIn("\x1b", again.read_text(encoding="utf-8"))
+        rows = run_scan(ScanConfig(self.url, interval=0), {"c\x1b[31m": [{"name": "n\x1b[2J", "value": "v"}]})["rows"]
+        self.assertTrue(all("\x1b" not in f"{row['category']}{row['name']}" for row in rows))
+        self.assertTrue(all("\x1b" not in f"{step['category']}{step['name']}" for step in schedule({"c\x1b": [{"name": "\x1bn", "value": "v"}]})))
+
+    def test_offline_report_does_not_print_default_thresholds_as_the_runs(self):
+        text = "name,method,result,signals\nn,GET+Query,no_block_signal,body_divergence;latency_outlier;watch_fx\n"
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "r.html"
+            self.cli("--from-csv", self.saved(directory, text), "--plain", "--html", str(page))
+            html = page.read_text(encoding="utf-8")
+        self.assertNotIn("below 0.90", html)
+        self.assertNotIn("300 ms", html)
+        self.assertIn("the divergence ratio the run used", html)
+        self.assertIn("watch_phrases in the run", html)
+
+    def test_from_csv_rejects_options_that_only_shape_a_live_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.saved(directory, "name,method,result\nn,GET+Query,skipped\n")
+            options = (["--category", "x"], ["--probe", "x"], ["--delivery", "GET+Query"], ["--pack", "legacy"],
+                       ["--block-status", "403"], ["--no-baseline"], ["--repeat", "2"], ["--control-samples", "2"],
+                       ["--max-requests", "5"], ["--timeout", "1"], ["--interval", "1"])
+            for extra in options:
+                with self.subTest(extra=extra):
+                    code, _, err = self.cli("--from-csv", path, "--plain", *extra)
+                    self.assertEqual(code, 2)
+                    self.assertIn("applies only to a live run", err)
+            self.assertEqual(self.cli("--from-csv", path, "--plain", "--table", "all")[0], 0)
+
+    def test_saved_numbers_are_range_checked_and_errors_name_the_right_file(self):
+        bad = {
+            "status": "name,method,result,status\nn,GET+Query,skipped,-5\n",
+            "elapsed_ms": "name,method,result,elapsed_ms\nn,GET+Query,skipped,-100\n",
+            "similarity": "name,method,result,similarity\nn,GET+Query,skipped,1_0\n",
+            "similarity ": "name,method,result,similarity\nn,GET+Query,skipped,2.5\n",
+            "status ": "name,method,result,status\nn,GET+Query,skipped,٣٠٠\n",
+            "id": "name,method,result,id\nn,GET+Query,skipped," + "9" * 400 + "\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for key, text in bad.items():
+                with self.subTest(key=key):
+                    code, _, err = self.cli("--from-csv", self.saved(directory, text), "--plain")
+                    self.assertEqual(code, 2)
+                    self.assertIn("results file line 2", err)
+            code, _, err = self.cli("--from-csv", "README.md", "--plain")
+            self.assertEqual(code, 2)
+            self.assertIn("results file is not a Firestorm results CSV", err)
+            self.assertNotIn("comparison", err)
+
+    def test_csv_without_phase_column_still_separates_controls(self):
+        text = "category,name,method,result\nbaseline,neutral_control,GET+Query,no_block_signal\nlab,n,GET+Query,no_block_signal\n"
+        with tempfile.TemporaryDirectory() as directory:
+            rows = load_results(self.saved(directory, text))
+        self.assertEqual([row["phase"] for row in rows], ["baseline", "probe"])
+
+
+class JUnitTests(FixtureCase):
+    def test_junit_covers_run_expectations_and_changes(self):
+        import xml.etree.ElementTree as ET
+
+        with tempfile.TemporaryDirectory() as directory:
+            before, report_xml = Path(directory) / "a.csv", Path(directory) / "j.xml"
+            expect = Path(directory) / "e.json"
+            expect.write_text(json.dumps([
+                {"probe": "*", "status": 403},
+                {"probe": "cookie_*", "result": "block_signal"},
+                {"probe": "<absent>", "status": 200},
+            ]), encoding="utf-8")
+            base = ["--url", self.url + "deny", "--pack", "reflection", "--interval", "0", "--plain", "--table", "none"]
+            self.cli(*base, "--csv", str(before), "--block-status", "403")
+            code, out, _ = self.cli(*base, "--no-csv", "--compare", str(before), "--expect", str(expect),
+                                    "--junit", str(report_xml))
+            root = ET.parse(report_xml).getroot()
+            offline = Path(directory) / "o.xml"
+            self.cli("--from-csv", str(before), "--junit", str(offline), "--plain")
+            skipped = ET.parse(offline).getroot().find("testsuite/testcase/skipped")
+        self.assertEqual(code, 4)
+        self.assertIn("JUnit XML saved", out)
+        suites = {suite.get("name"): suite for suite in root}
+        self.assertEqual(set(suites), {"firestorm.run", "firestorm.expectations", "firestorm.changes"})
+        self.assertEqual((suites["firestorm.run"].get("errors"), suites["firestorm.run"].get("failures")), ("0", "0"))
+        self.assertEqual((suites["firestorm.expectations"].get("tests"), suites["firestorm.expectations"].get("failures")), ("3", "2"))
+        self.assertEqual(suites["firestorm.changes"].get("failures"), "13")
+        self.assertIn("not a security pass", report_xml_text := ET.tostring(root, encoding="unicode"))
+        self.assertNotIn("\x1b", report_xml_text)
+        self.assertIsNotNone(skipped)
+
+    def test_junit_marks_an_error_run(self):
+        from firestorm.junit import junit_report
+
+        config = ScanConfig(self.url + "error", interval=0)
+        text = junit_report(config, run_scan(config, CORPUS))
+        self.assertIn('errors="1"', text)
+        self.assertIn("server_error", text)
+
+
+class ThirdReviewTests(FixtureCase):
+    """Defects found by an independent review of 3.10.0."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        seen = {}
+
+        class Second(BaseHTTPRequestHandler):
+            """Answers 200 first and an error on every later identical request."""
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                seen[self.path] = seen.get(self.path, 0) + 1
+                if seen[self.path] > 1 and self.path.startswith("/close"):
+                    self.connection.close()
+                    return
+                status = 503 if seen[self.path] > 1 else 200
+                self.send_response(status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        cls.flaky = ThreadingHTTPServer(("127.0.0.1", 0), Second)
+        cls.flaky.daemon_threads = True
+        cls.flaky_thread = threading.Thread(target=cls.flaky.serve_forever, daemon=True)
+        cls.flaky_thread.start()
+        cls.flaky_url = f"http://127.0.0.1:{cls.flaky.server_port}/"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.flaky.shutdown()
+        cls.flaky.server_close()
+        cls.flaky_thread.join()
+        super().tearDownClass()
+
+    def write(self, directory, data, name="e.json"):
+        path = Path(directory) / name
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        return str(path)
+
+    def test_error_on_a_later_attempt_is_recorded_and_fails_the_run(self):
+        for path in ("error-later", "close-later"):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
+                report_xml = Path(directory) / "j.xml"
+                code, _, _ = self.cli("--url", self.flaky_url + path, "--payloads-only",
+                                      self.write(directory, {"lab": [{"name": "m", "value": "firestorm-m"}]}, "p.json"),
+                                      "--delivery", "GET+Query", "--no-baseline", "--repeat", "2", "--interval", "0",
+                                      "--plain", "--quiet", "--no-csv", "--junit", str(report_xml))
+                self.assertEqual(code, 1)
+                self.assertIn('errors="1"', report_xml.read_text(encoding="utf-8"))
+        config = ScanConfig(self.flaky_url + "error-row", interval=0, repeat=2, baseline=False, only_deliveries={"GET+Query"})
+        row = run_scan(config, CORPUS)["rows"][0]
+        self.assertEqual((row["status"], row["attempts"], row["attempts_agree"]), (200, 2, 1))
+        self.assertEqual(row["signals"].split(";"), ["inconsistent", "attempt_error"])
+
+    def test_interrupt_during_repeats_keeps_the_first_observation(self):
+        calls = []
+
+        def interrupt(row, _):
+            calls.append(row)
+
+        from firestorm import runner
+
+        original = runner.ProbeClient.observe
+
+        def observe(client, *args, **kwargs):
+            if client.count == 2:
+                raise KeyboardInterrupt
+            return original(client, *args, **kwargs)
+
+        runner.ProbeClient.observe = observe
+        try:
+            result = run_scan(ScanConfig(self.url, interval=0, repeat=3), CORPUS, on_row=interrupt)
+        finally:
+            runner.ProbeClient.observe = original
+        self.assertEqual(result["stop_reason"], "cancelled")
+        self.assertEqual([row["phase"] for row in result["rows"]], ["baseline", "probe"])
+        self.assertEqual((result["rows"][1]["attempts"], result["rows"][1]["status"]), (1, 200))
+
+    def test_exact_budget_with_repeats_and_unsendable_inputs_is_completed(self):
+        corpus = {"lab": [{"name": "bad", "value": "x\r\ny", "header_name": "X-A"},
+                          {"name": "ok", "value": "firestorm-ok", "header_name": "X-A"}]}
+        result = run_scan(ScanConfig(self.url, interval=0, repeat=2, max_requests=3), corpus)
+        self.assertEqual((result["requests"], result["stop_reason"]), (3, "completed"))
+        refused = run_scan(ScanConfig("http://127.0.0.1:1/", interval=0, repeat=2, max_requests=2, baseline=False,
+                                      only_deliveries={"GET+Query"}), CORPUS)
+        self.assertEqual(refused["stop_reason"], "completed")
+        short = run_scan(ScanConfig(self.url, interval=0, repeat=2, max_requests=2), corpus)
+        self.assertEqual(short["stop_reason"], "budget_reached")
+
+    def test_time_limit_holds_after_the_pacing_wait(self):
+        hits = len(self.server.hits)
+        started = time.monotonic()
+        result = run_scan(ScanConfig(self.url, interval=1.5, max_time=0.5), CORPUS)
+        self.assertEqual((result["requests"], result["stop_reason"]), (1, "time_limit_reached"))
+        self.assertEqual(len(self.server.hits) - hits, 1)
+        self.assertLess(time.monotonic() - started, 1.4)
+        self.assertTrue(all(row["result"] != "skipped" for row in result["rows"]))
+
+    def test_expectations_match_formula_like_names_in_saved_files(self):
+        corpus = {"lab": [{"name": "-1 OR marker", "value": "firestorm-a"}, {"name": "=sum", "value": "firestorm-b"}]}
+        rules_ = [{"probe": "-1 OR marker", "status": 200}, {"probe": "=sum", "status": 200}]
+        with tempfile.TemporaryDirectory() as directory:
+            saved = Path(directory) / "r.csv"
+            saved.write_text(csv_text(run_scan(ScanConfig(self.url, interval=0), corpus)["rows"]), encoding="utf-8")
+            code, out, _ = self.cli("--from-csv", str(saved), "--expect", self.write(directory, rules_), "--plain", "--quiet")
+        self.assertEqual(code, 0)
+        self.assertIn("rules without a matching row 0", out)
+
+    def test_expectation_files_reject_unprintable_text_typos_and_deep_nesting(self):
+        bad = (
+            '[{"probe":"sur\\ud800*","status":200}]',
+            '[{"probe":"zz\\u001b[2Jq*","status":200}]',
+            '[{"probe":"x","category":"c\\u0007","status":200}]',
+            '[{"probe":"x","note":"n\\u001b","status":200}]',
+            '[{"probe":"x","not_signals":["denial_txt_typo"]}]',
+            "[" * 100000,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for index, text in enumerate(bad):
+                with self.subTest(index=index):
+                    hits = len(self.server.hits)
+                    code, _, err = self.cli("--url", self.url, "--expect", self.write(directory, text), "--plain", "--no-csv")
+                    self.assertEqual(code, 2)
+                    self.assertIn("expectations", err)
+                    self.assertEqual(len(self.server.hits), hits)
+            ok = load_expectations(self.write(directory, [{"probe": "x", "signals": ["watch_lab_page", "reflected"]}]))
+        self.assertEqual(ok[0]["signals"], ("watch_lab_page", "reflected"))
+
+    def test_a_rule_can_expect_a_row_that_was_not_sent(self):
+        rows = [{"phase": "probe", "name": "bad", "category": "lab", "method": "GET+Header", "result": "skipped"}]
+        with tempfile.TemporaryDirectory() as directory:
+            expects_skip = load_expectations(self.write(directory, [{"probe": "bad", "result": "skipped"}]))
+            expects_ok = load_expectations(self.write(directory, [{"probe": "bad", "status": 200}]))
+        self.assertEqual(evaluate(expects_skip, rows)["met"], 1)
+        self.assertEqual(len(evaluate(expects_ok, rows)["unmatched"]), 1)
+
+    def test_junit_distinguishes_cancelled_and_truncated_runs(self):
+        from firestorm.junit import junit_report
+
+        config = ScanConfig(self.url, interval=0)
+        base = {"rows": [], "requests": 0, "planned": 0, "elapsed_seconds": 0.0}
+        self.assertIn("<error", junit_report(config, {**base, "stop_reason": "cancelled"}))
+        for reason in ("budget_reached", "time_limit_reached"):
+            text = junit_report(config, {**base, "stop_reason": reason})
+            self.assertIn("<skipped", text)
+            self.assertNotIn("<error", text)
+        self.assertNotIn("<skipped", junit_report(config, {**base, "stop_reason": "completed"}))
+
+    def test_trend_rejects_other_options_and_never_overwrites_an_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for name in ("a.csv", "b.csv"):
+                paths.append(str(Path(directory) / name))
+                Path(paths[-1]).write_text("name,method,result\nn,GET+Query,skipped\n", encoding="utf-8")
+            before = Path(paths[0]).read_text(encoding="utf-8")
+            for extra in (["--quiet"], ["--csv", "x.csv"], ["--table", "none"], ["--category", "x"], ["--repeat", "2"],
+                          ["--audit-payloads"], ["--rules", "r.json"], ["--json", paths[0]],
+                          ["--save-terminal", paths[1]]):
+                with self.subTest(extra=extra):
+                    self.assertEqual(self.cli("--trend", *paths, "--plain", *extra)[0], 2)
+            self.assertEqual(Path(paths[0]).read_text(encoding="utf-8"), before)
+            self.assertEqual(self.cli("--from-csv", paths[0], "--html", paths[0], "--plain")[0], 2)
+            self.assertEqual(Path(paths[0]).read_text(encoding="utf-8"), before)
+            self.assertEqual(self.cli("--trend", *paths, "--plain")[0], 0)
+
+    def test_dry_run_reads_expectations_and_comparison_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bad = self.write(directory, [{"probe": "x"}])
+            base = ["--url", self.url, "--pack", "reflection", "--dry-run", "--plain"]
+            self.assertEqual(self.cli(*base, "--expect", bad)[0], 2)
+            self.assertEqual(self.cli(*base, "--compare", str(Path(directory) / "missing.csv"))[0], 2)
+            self.assertEqual(self.cli(*base)[0], 0)
+
+    def test_small_wording_and_format_details(self):
+        from firestorm.html_report import _ms
+
+        self.assertEqual([_ms(value) for value in (2, 2.5, 1234567.8, 150.4)], ["2", "2.5", "1234568", "150"])
+        row = {"phase": "probe", "category": "c", "name": "n", "method": "GET+Query", "result": "no_block_signal"}
+        trend = build_trend([("old", [row]), ("new", [{**row, "status": 200}])])
+        self.assertEqual((trend["flips"], trend["stable"]), ([], 1))
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write(directory, "name,method,result,expectation\nn,GET+Query,skipped,<b>x\n", "r.csv")
+            self.assertIsNone(load_results(path)[0]["expectation"])
 
 
 class DemoTests(FixtureCase):

@@ -1,12 +1,14 @@
-# Firestorm 3.9.0 observation report
+# Firestorm 3.10.0 observation report
 
 > **Unconfirmed.** HTTP status, denial text, reflection, header and baseline differences are
 > observations. No WAF block or exploit is confirmed, and there is no effectiveness score.
 
-- Endpoint: `http://127.0.0.1:35687/`
+- Endpoint: `http://127.0.0.1:44089/`
 - Stop reason: rate limited
-- Requests: 25 sent of 27 planned, 1.22s
+- Requests: 25 sent of 27 planned, 1.21s
 - Rows: 22 probe deliveries, 3 neutral controls
+
+19 of 22 compared probe rows got a different response than their neutral control; 3 carry a block signal; 4 ended in an error or rate limit. These are observations; nothing is confirmed.
 
 ## Observations
 

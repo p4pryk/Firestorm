@@ -44,6 +44,9 @@ FIELDS = (
     "similarity",
     "control_stability",
     "response_group",
+    "attempts",
+    "attempts_agree",
+    "expectation",
 )
 BODY_LIMIT = 65536
 DELIVERY_NAMES = ("GET+Query", "POST+Form", "POST+JSON", "POST+XML", "GET+Cookie", "GET+Header")
@@ -112,6 +115,9 @@ class ProbeClient:
         self.count = 0
         self.last_start = None
         self.stopped = False
+        # Optional monotonic time after which no new request may start (--max-time).
+        self.deadline = None
+        self.timed_out = False
         self.session = requests.Session()
         self.session.trust_env = False
 
@@ -140,6 +146,11 @@ class ProbeClient:
             return row
         if self.last_start is not None:
             delay = max(0, self.interval - (time.monotonic() - self.last_start))
+            if self.deadline is not None and time.monotonic() + delay >= self.deadline:
+                # Waiting out the interval would start this request after the time limit.
+                self.timed_out = True
+                row.update(result="skipped", reason="time limit reached before request")
+                return row
             if self.cancel is not None:
                 self.cancel.wait(delay)
             else:
