@@ -169,6 +169,25 @@ def is_notable(row):
     )
 
 
+def delivery_differences(rows):
+    """Inputs whose deliveries did not all get the same status and result.
+
+    The same input sent as a query, a form or JSON and answered differently is worth a
+    look, but the cause is not inferred. Deliveries that were never sent are ignored.
+    """
+    inputs = {}
+    for row in rows:
+        if row.get("phase") == "baseline" or row.get("result") in (None, "skipped"):
+            continue
+        key = (_text(row.get("category")), _text(row.get("name")))
+        inputs.setdefault(key, {})[_text(row.get("method"))] = (_text(row.get("status")), _text(row.get("result")))
+    return [
+        {"category": category, "name": name, "states": states}
+        for (category, name), states in inputs.items()
+        if len(set(states.values())) > 1
+    ]
+
+
 def _count(number, singular, plural=None):
     return f"{number} {singular if number == 1 else plural or singular + 's'}"
 
@@ -269,6 +288,23 @@ def markdown_report(config, outcome, changes=None, limit=200):
         lines += [(row.get("name"), row.get("method"), "missing from this run") for row in changes["removed"]]
         if lines:
             out += [*_table(("Probe", "Delivery", "Change"), lines[:limit]), ""]
+    differing = delivery_differences(rows)
+    if differing:
+        methods = list(dict.fromkeys(method for item in differing for method in item["states"]))
+        out += [
+            "## Same input, different outcome by delivery",
+            "",
+            f"{len(differing)} inputs were not answered the same way on every delivery. The cause is not inferred.",
+            "",
+            *_table(
+                ("Probe", *methods),
+                [
+                    (item["name"], *("{1} (HTTP {0})".format(*item["states"][m]) if m in item["states"] else None for m in methods))
+                    for item in differing[:limit]
+                ],
+            ),
+            "",
+        ]
     checks = outcome.get("expectations")
     if checks is not None:
         out += [
@@ -333,6 +369,16 @@ def json_report(config, outcome, changes=None):
             "results": dict(Counter(row["result"] for row in probes)),
             "signals": dict(signals),
         },
+        "delivery_differences": [
+            {
+                "category": item["category"],
+                "name": item["name"],
+                "deliveries": {
+                    method: {"status": status, "result": result} for method, (status, result) in item["states"].items()
+                },
+            }
+            for item in delivery_differences(outcome["rows"])
+        ],
         "rows": rows,
     }
     if changes is not None:

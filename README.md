@@ -66,6 +66,17 @@ run without errors. [Terminal SVG](docs/images/expect.svg) ·
 [Transcript](examples/expect-demo.txt) ·
 [Expectations file](examples/expectations.example.json)
 
+### Deliveries: the same input, answered differently
+
+![Actual Firestorm console: two inputs that received HTTP 403 as a query string and HTTP 200 as a form or JSON body, listed side by side](docs/images/deliveries.png)
+
+A lab path that denies every `GET` and accepts every `POST`. When one input is not
+answered with the same status and result on every delivery, the report lists it with its
+state per delivery; the cause is not inferred. The same command wrote the run down as an
+expectations file with `--write-expectations`.
+[Terminal SVG](docs/images/deliveries.svg) · [Transcript](examples/deliveries-demo.txt) ·
+[Written expectations](examples/deliveries-expectations.json)
+
 ### Trend: several saved runs side by side
 
 ![Actual Firestorm console: three saved runs lined up, with the three deliveries whose result changed between them](docs/images/trend.png)
@@ -153,6 +164,7 @@ Each command below is complete. Replace the URL with your own authorized lab end
 | Keep a baseline, then see what a rule change did | `firestorm --url … --csv before.csv`, change the rule, then `firestorm --url … --csv after.csv --compare before.csv` |
 | Compare two saved runs later, offline | `firestorm --from-csv after.csv --compare before.csv --html report.html` |
 | Write down what you expect and check it | `firestorm --url … --expect expectations.json` (exit 4 when unmet) |
+| Turn today's run into tomorrow's check | `firestorm --url … --write-expectations expectations.json`, review the file, then `--expect expectations.json` |
 | Understand one row of a saved run | `firestorm --from-csv run.csv --quiet --explain 13` |
 | Find flaky behaviour | `firestorm --url … --repeat 3 --control-samples 3 --max-requests 200` |
 | See which deliveries changed over several runs | `firestorm --trend mon.csv tue.csv wed.csv` |
@@ -430,8 +442,9 @@ or result was not the same in all of them, with its state in each run. It sends 
 python main.py --trend monday.csv tuesday.csv wednesday.csv --json trend.json
 ```
 
-With `--fail-on-change` it exits 3 when any delivery changed. `--trend` accepts only
-`--json`, `--save-terminal`, `--fail-on-change` and `--plain`; any other option is
+With `--fail-on-change` it exits 3 when any delivery changed. `--markdown trend.md` writes
+the same tables for a ticket. `--trend` accepts only
+`--json`, `--markdown`, `--save-terminal`, `--fail-on-change` and `--plain`; any other option is
 rejected instead of being ignored.
 
 `--junit PATH` writes JUnit XML for pipelines that display test reports. It contains one
@@ -492,6 +505,22 @@ which is different from being met. The CSV column `expectation` holds `met` or `
 The command exits **4** when anything is unmet or unmatched; exit 1 takes precedence and
 exit 4 comes before `--fail-on-change`'s 3. It also works on a saved run:
 `--from-csv run.csv --expect expectations.json`.
+
+### Write the file from a run
+
+`--write-expectations FILE` writes the finished run (or a saved one, with `--from-csv`) as
+an expectations file: the result and status of each input, as one entry when every
+delivery was answered alike and one entry per delivery otherwise.
+
+```sh
+python main.py --url http://127.0.0.1:8080/ --write-expectations expectations.json
+python main.py --url http://127.0.0.1:8080/ --expect expectations.json   # later
+```
+
+Rows that got no repeatable response — skipped, transport error, rate limited — are left
+out and counted. The file records what that one run observed, not what is correct: read
+it, delete what you do not mean and keep the rest. A file may hold up to 1000 entries. The
+path may not be a file the same command reads.
 
 An expectation is your statement. A met one confirms neither a WAF block nor that the
 application is safe, and an unmet one says the response differed, not why.
@@ -555,6 +584,7 @@ explicitly authorized isolated labs. No automated test sends probes to external 
 | `--no-baseline` | Explicitly disable controls and comparison |
 | `--repeat` | Send each probe delivery 1–5 times and record whether the responses agree; default 1 |
 | `--expect` | JSON file of expected observations per probe; exit 4 when one is unmet |
+| `--write-expectations` | Write this run's result and status per input as an `--expect` file to review and keep |
 | `--control-samples` | Send each neutral control 1–5 times and record its stability; default 1 |
 | `--rules` | JSON file with extra denial phrases and signal thresholds |
 | `--compare` | Earlier Firestorm CSV; report what changed since that run |
@@ -646,11 +676,11 @@ gitleaks dir . --redact --no-banner
 
 ### Regression tests
 
-**186 test cases pass locally on Python 3.13.** The suite includes
+**192 test cases pass locally on Python 3.13.** The suite includes
 23 original engine/CLI cases, 14 baseline/pack cases in
 [tests/test_runner.py](tests/test_runner.py), **12 research regression cases** in
 [tests/test_research_packs.py](tests/test_research_packs.py), **15 rule-engine and
-privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **122 feature cases** in
+privacy cases** in [tests/test_rules.py](tests/test_rules.py), and **128 feature cases** in
 [tests/test_features.py](tests/test_features.py).
 These are regression tests for actual behavior, separate from the 26 probe
 inputs shipped in the reviewed packs.
@@ -674,14 +704,14 @@ latency signals fire under the right conditions (and not otherwise), that vendor
 stay informational, and that response bodies and working signal objects never leave the
 scan (`_body`/`_signals` are stripped before any row is returned or exported).
 
-The 122 feature cases cover repeated controls and their budget, the stability-adjusted
+The 128 feature cases cover repeated controls and their budget, the stability-adjusted
 divergence threshold, rule-file loading and rejection, run comparison (including
 formula-neutralized names and older CSVs), the JSON and Markdown exports, the offline pack listings, the
 dry-run schedule matching the real request order, input and delivery filters, table modes,
 `--fail-on-change` exit codes, a 400-row report staying within the terminal width, profiles
 (including the refusal to widen scope), the HTML recording, the package entry points (`--version`, `python -m firestorm`,
 bundled pack data, the `main.py` launcher) the signal reference, response groups, cache and transport-failure signals, import notes,
-the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, expectations and their exit code, repeated deliveries, the time limit, JUnit XML, the trend view, shell completion, the one-sentence summary and quiet mode, the live dashboard state, regressions from a second and a third review, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
+the built-in demo and getting-started screen, the HTML report (escaping, no scripts or external resources), offline rendering and comparison of saved CSVs, expectations and their exit code, repeated deliveries, the time limit, JUnit XML, the trend view, shell completion, the one-sentence summary and quiet mode, the live dashboard state, expectations written from a run, inputs answered differently by delivery, the trend Markdown export, regressions from a second and a third review, twelve review regressions (markup in names, oversized fields, unsendable inputs, profile precedence, Markdown escaping, input-file edge cases), and the live dashboard on a real pseudo-terminal, including Ctrl+C
 restoring the terminal and keeping completed rows (POSIX only).
 
 The existing [23 engine and CLI tests](tests/test_firestorm.py) cover classification,

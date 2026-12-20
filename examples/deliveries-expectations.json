@@ -1,0 +1,59 @@
+{
+  "comment": "Written by firestorm 3.11.0 --write-expectations from one run. These are that run's observations, not a statement of what is correct: review them before relying on them.",
+  "expectations": [
+    {
+      "probe": "inert_markup_marker",
+      "category": "reflection",
+      "delivery": "GET+Query",
+      "result": "ambiguous",
+      "status": 403
+    },
+    {
+      "probe": "inert_markup_marker",
+      "category": "reflection",
+      "delivery": "POST+Form",
+      "result": "no_block_signal",
+      "status": 200
+    },
+    {
+      "probe": "inert_markup_marker",
+      "category": "reflection",
+      "delivery": "POST+JSON",
+      "result": "no_block_signal",
+      "status": 200
+    },
+    {
+      "probe": "template_literal_marker",
+      "category": "reflection",
+      "delivery": "GET+Query",
+      "result": "ambiguous",
+      "status": 403
+    },
+    {
+      "probe": "template_literal_marker",
+      "category": "reflection",
+      "delivery": "POST+Form",
+      "result": "no_block_signal",
+      "status": 200
+    },
+    {
+      "probe": "template_literal_marker",
+      "category": "reflection",
+      "delivery": "POST+JSON",
+      "result": "no_block_signal",
+      "status": 200
+    },
+    {
+      "probe": "cookie_marker",
+      "category": "reflection",
+      "result": "ambiguous",
+      "status": 403
+    },
+    {
+      "probe": "header_marker",
+      "category": "reflection",
+      "result": "ambiguous",
+      "status": 403
+    }
+  ]
+}

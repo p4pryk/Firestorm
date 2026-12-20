@@ -99,6 +99,14 @@ def capture_trend(url, directory):
     return record(args, "trend", 0, "deliveries that changed: 3")
 
 
+def capture_deliveries(url, directory):
+    """A path that answers GET and POST differently, written down as expectations."""
+    args = [sys.executable, "main.py", "--url", url + "mixed", "--pack", "reflection", "--interval", "0.05"]
+    args += ["--no-csv", "--table", "none", "--write-expectations", "examples/deliveries-expectations.json"]
+    args += ["--save-terminal", "docs/images/deliveries.svg"]
+    return record(args, "deliveries", 0, "DIFFERENT OUTCOME BY DELIVERY  /  2 inputs")
+
+
 def main():
     with fixture() as (_, url), tempfile.TemporaryDirectory() as directory:
         demo = capture(url, "demo", "demo", "terminal", 1, 25)
@@ -107,7 +115,8 @@ def main():
         compared = capture_compare(url)
         expected = capture_expectations(url)
         trend = capture_trend(url, directory)
-    return 0 if demo and boundary and research and compared and expected and trend else 1
+        deliveries = capture_deliveries(url, directory)
+    return 0 if demo and boundary and research and compared and expected and trend and deliveries else 1
 
 
 if __name__ == "__main__":

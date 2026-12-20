@@ -1,6 +1,18 @@
 # Changelog
 
-## 3.10.0 — Unreleased
+## 3.11.0 — Unreleased
+
+- Add `--write-expectations FILE`: write a finished or saved run as an `--expect` file —
+  result and status per input, one entry per delivery only where deliveries were answered
+  differently. Unanswered rows are left out and counted. The file says what one run
+  observed and is meant to be reviewed.
+- Reports list inputs that were not answered with the same status and result on every
+  delivery ("same input, different outcome by delivery") in the terminal, HTML and
+  Markdown reports and as `delivery_differences` in the JSON. The cause is not inferred.
+- `--trend` accepts `--markdown PATH`.
+- An expectations file may hold up to 1000 entries (was 200).
+
+## 3.10.0
 
 - Add `--expect FILE`: check a run (or a saved CSV) against expectations per probe —
   result, status, comparison, required and forbidden signals. Unmet expectations and rules
