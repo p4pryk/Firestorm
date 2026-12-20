@@ -24,8 +24,8 @@ from rich.table import Table
 from rich.text import Text
 
 from .engine import VERSION, deliveries
-from .expectations import describe, evaluate, selector
-from .history import diff_runs, headline, is_notable, json_report, markdown_report
+from .expectations import MAX_EXPECTATIONS, describe, evaluate, selector, snapshot, snapshot_json
+from .history import delivery_differences, diff_runs, headline, is_notable, json_report, markdown_report
 from .html_report import OFFLINE_MEANINGS, html_report
 from .junit import junit_report
 from .rules import signal_label, signal_reference
@@ -369,6 +369,37 @@ def matrix_panel(probes):
     )
 
 
+def deliveries_panel(rows, limit=12):
+    """Inputs that were not answered the same way on every delivery."""
+    differing = delivery_differences(rows)
+    if not differing:
+        return None
+    methods = list(dict.fromkeys(method for item in differing for method in item["states"]))[:MATRIX_COLUMNS]
+    table = Table(box=None, expand=True, padding=(0, 2), header_style="bold #93a2b7")
+    table.add_column("PROBE", no_wrap=True, overflow="ellipsis", ratio=1, style="#c6cedb")
+    for method in methods:
+        table.add_column(method, no_wrap=True)
+    for item in differing[:limit]:
+        cells = []
+        for method in methods:
+            state = item["states"].get(method)
+            if state is None:
+                cells.append(Text("–", style="#55606f"))
+            else:
+                cells.append(Text(f"{GLYPHS.get(state[1], '?')} {state[0]}", style=COLORS.get(state[1], "#7b879a")))
+        table.add_row(Text(str(item["name"] or "—")), *cells)
+    body = [table]
+    if len(differing) > limit:
+        body.append(Text(f"  … {len(differing) - limit} more inputs are in the JSON and Markdown exports", style="#7b879a"))
+    return Panel(
+        Group(*body),
+        border_style=SURFACE,
+        title=f"SAME INPUT, DIFFERENT OUTCOME BY DELIVERY  /  {len(differing)} inputs  (cause not inferred)",
+        title_align="left",
+        padding=(1, 2),
+    )
+
+
 def changes_panel(changes, limit=30):
     """What differs from an earlier CSV. The cause of a change is never inferred."""
     head = Text(
@@ -678,6 +709,9 @@ def report(console, rows, csv_path=None, elapsed=None, changes=None, table="all"
         console.print(signals_panel(rows))
     if probes:
         console.print(matrix_panel(probes))
+    differing = deliveries_panel(rows)
+    if differing is not None:
+        console.print(differing)
     grouped = groups_panel(rows)
     if grouped is not None:
         console.print(grouped)
@@ -1025,6 +1059,7 @@ class ReportOptions:
     junit_path: object = None
     quiet: bool = False
     explain: object = None
+    snapshot_path: object = None
 
     def console(self):
         # Record only when a rendering was asked for; dashboard frames are never recorded.
@@ -1116,6 +1151,22 @@ def _finish(console, config, outcome, options):
     if json_path:
         Path(json_path).write_text(json_report(config, outcome, changes), encoding="utf-8")
         console.print("[dim]JSON saved:[/]", Text(str(json_path)))
+    if options.snapshot_path:
+        entries, left_out = snapshot(outcome["rows"])
+        skipped = f"; {left_out} rows without a repeatable response left out" if left_out else ""
+        if not entries:
+            console.print(f"[dim]--write-expectations: no row has a response to write down{skipped}.[/]")
+        elif len(entries) > MAX_EXPECTATIONS:
+            console.print(
+                f"[dim]--write-expectations: {len(entries)} entries exceed the limit of {MAX_EXPECTATIONS}; "
+                "narrow the run with --category or --probe. Nothing written.[/]"
+            )
+        else:
+            Path(options.snapshot_path).write_text(snapshot_json(entries), encoding="utf-8")
+            console.print(
+                f"[dim]Expectations written ({len(entries)} entries{skipped}; review before relying on them):[/]",
+                Text(str(options.snapshot_path)),
+            )
     for row_id in explain or ():
         panel = explain_panel(outcome["rows"], row_id, config.rules, outcome.get("offline"))
         if panel is None:

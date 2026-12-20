@@ -1,0 +1,65 @@
+$ python main.py --url http://127.0.0.1:41457/mixed --pack reflection --interval 0.05 --no-csv --table none --write-expectations examples/deliveries-expectations.json --save-terminal docs/images/deliveries.svg
+╭─ FIRESTORM / 3.11.0 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│                                         ______________  _____________________  ____  __  ___                                     │
+│                                        / ____/  _/ __ \/ ____/ ___/_  __/ __ \/ __ \/  |/  /                                     │
+│                                       / /_   / // /_/ / __/  \__ \ / / / / / / /_/ / /|_/ /                                      │
+│                                      / __/ _/ // _, _/ /___ ___/ // / / /_/ / _, _/ /  / /                                       │
+│                                     /_/   /___/_/ |_/_____//____//_/  \____/_/ |_/_/  /_/                                        │
+│                                                                                                                                  │
+╰─ HTTP RESPONSE OBSERVATORY / AUTHORIZED LABS ────────────────────────────────────────────────────────────────────────────────────╯
+Endpoint http://127.0.0.1:41457/mixed
+Budget 100 · Interval 0.05s · Timeout 5s · Redirects off · Controls share the budget
+  COMPLETED   ·   13 requests   ·   0.61s
+
+  0 of 4 compared probe rows got a different response than their neutral control; 4 could not be compared. These are observations; 
+nothing is confirmed.
+
+╭─ RUN SUMMARY ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│        PROBES               CONTROLS           BLOCK SIGNALS         DIVERGENCES           REFLECTED              ELAPSED        │
+│           8                     5                    0                    0                    0                   0.61s         │
+│                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ OBSERVATION DISTRIBUTION ──────────────────────────────────────────────────╮ ╭─ LATENCY  /  PER-PROBE SPARKLINE ────────────────╮
+│                                                                             │ │                                                  │
+│  · no_block_signal ████████████████████████████████████████████   4    50%  │ │      MIN       MEDIAN       P95         MAX      │
+│  ? ambiguous       ████████████████████████████████████████████   4    50%  │ │      2ms         2ms        2ms         2ms      │
+│                                                                             │ │                                                  │
+╰─────────────────────────────────────────────────────────────────────────────╯ │                     ████████                     │
+                                                                                │                                                  │
+                                                                                ╰──────────────────────────────────────────────────╯
+                                                                                ╭─ SIGNALS OBSERVED  (unconfirmed) ────────────────╮
+                                                                                │                                                  │
+                                                                                │  ● auth challenge                             7  │
+                                                                                │                                                  │
+                                                                                ╰──────────────────────────────────────────────────╯
+╭─ COVERAGE MATRIX  /  CATEGORY × DELIVERY ────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│    CATEGORY              GET+Query            POST+Form           POST+JSON           GET+Cookie            GET+Header           │
+│    reflection            ?2                   ·2                  ·2                  ?1                    ?1                   │
+│                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ SAME INPUT, DIFFERENT OUTCOME BY DELIVERY  /  2 inputs  (cause not inferred) ───────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│    PROBE                                                                                  GET+Query    POST+Form    POST+JSON    │
+│    inert_markup_marker                                                                    ? 403        · 200        · 200        │
+│    template_literal_marker                                                                ? 403        · 200        · 200        │
+│                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ RESPONSE GROUPS  /  2 distinct, 2 shared by more than one row ──────────────────────────────────────────────────────────────────╮
+│                                                                                                                                  │
+│    GROUP    HTTP     BYTES    ROWS                  CONTROLS    SEEN FOR                                                         │
+│    A        ◆ 403       13    ████████████████ 7           3    inert_markup_marker, template_literal_marker, cookie_marker …    │
+│    B        ● 200       35    █████████████▊ 6             2    inert_markup_marker, template_literal_marker                     │
+│                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  13 rows hidden by --table none; the CSV has every row.
+╭─ EVIDENCE BOUNDARY ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  UNCONFIRMED  HTTP status, denial text, reflection, header and baseline differences are observations.                            │
+│  Confirmed WAF blocks: not measured.   Confirmed exploits: not measured.                                                         │
+│  No effectiveness score: HTTP observations cannot measure WAF strength.                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Expectations written (8 entries; review before relying on them): examples/deliveries-expectations.json
+
+Process exit code: 0 (expected 0)

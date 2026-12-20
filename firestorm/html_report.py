@@ -10,7 +10,7 @@ from html import escape
 
 from .engine import RESULTS, VERSION
 from .expectations import describe, selector
-from .history import headline, is_notable
+from .history import delivery_differences, headline, is_notable
 from .rules import SIGNAL_LABELS, signal_label, signal_reference
 
 ROW_LIMIT = 2000
@@ -287,6 +287,30 @@ def _matrix(probes):
     return _table(("Category", *methods), lines) + more
 
 
+def _deliveries(rows, limit=60):
+    differing = delivery_differences(rows)
+    if not differing:
+        return ""
+    methods = list(dict.fromkeys(method for item in differing for method in item["states"]))[:MATRIX_COLUMNS]
+    lines = []
+    for item in differing[:limit]:
+        line = f'<td class="name">{_e(item["name"])}</td>'
+        for method in methods:
+            state = item["states"].get(method)
+            if state is None:
+                line += "<td><span class=dim>–</span></td>"
+            else:
+                css = state[1] if state[1] in RESULTS else "dim"
+                line += f'<td><span class="{css}">{GLYPHS.get(state[1], "?")} {_e(state[0])}</span></td>'
+        lines.append(f"<tr>{line}</tr>")
+    more = f'<p class="dim">{len(differing) - limit} more inputs are in the JSON export.</p>' if len(differing) > limit else ""
+    return (
+        f"<section><h2>Same input, different outcome by delivery · {len(differing)} inputs</h2>"
+        '<p class="dim">These inputs were not answered with the same status and result on every '
+        f"delivery. The cause is not inferred.</p>{_table(('Probe', *methods), lines)}{more}</section>"
+    )
+
+
 def _groups(rows, limit=12):
     groups = {}
     for row in rows:
@@ -440,6 +464,7 @@ def html_report(config, outcome, changes=None, ruleset=None):
         "</div>",
         _latency(probes),
         f"<section><h2>Coverage matrix · category × delivery</h2>{_matrix(probes)}</section>" if probes else "",
+        _deliveries(rows),
         _groups(rows),
         _changes(changes),
         _expectations(outcome.get("expectations")),

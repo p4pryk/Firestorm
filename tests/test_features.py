@@ -1630,5 +1630,130 @@ class DashboardTtyTests(FixtureCase):
         self.assertLess(len(saved), 60)
 
 
+
+class SnapshotAndDeliveryTests(FixtureCase):
+    """3.11.0: expectations written from a run, and inputs answered differently by delivery."""
+
+    def demo(self, directory, *extra):
+        csv_path = str(Path(directory) / "run.csv")
+        return csv_path, self.cli(
+            "--url", self.url + "mixed", "--pack", "reflection", "--interval", "0", "--plain",
+            "--csv", csv_path, *extra,
+        )  # fmt: skip
+
+    def test_written_expectations_are_met_by_the_same_run_and_notice_a_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            written = str(Path(directory) / "expect.json")
+            csv_path, (code, out, err) = self.demo(directory, "--write-expectations", written, "--table", "none")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("Expectations written", out)
+            data = json.loads(Path(written).read_text(encoding="utf-8"))
+            self.assertIn("review", data["comment"])
+            self.assertTrue(all({"probe", "result", "status"} <= set(entry) for entry in data["expectations"]))
+            # GET is denied and POST is not, so an input sent both ways needs one entry per delivery.
+            self.assertTrue(any("delivery" in entry for entry in data["expectations"]))
+            code, out, _ = self.cli("--from-csv", csv_path, "--expect", written, "--quiet", "--plain")
+            self.assertEqual(code, 0)
+            self.assertIn("unmet 0", out)
+            self.assertIn("rules without a matching row 0", out)
+            hits = len(self.server.hits)
+            code, out, _ = self.cli(
+                "--url", self.url, "--pack", "reflection", "--interval", "0", "--plain", "--no-csv",
+                "--expect", written, "--quiet",
+            )  # fmt: skip
+            self.assertGreater(len(self.server.hits), hits)
+            self.assertEqual(code, 4)
+
+    def test_snapshot_escapes_patterns_and_leaves_out_unanswered_rows(self):
+        from firestorm.expectations import evaluate, load_expectations, snapshot, snapshot_json
+
+        def row(name, method, result, status, category="c"):
+            return {"phase": "probe", "category": category, "name": name, "method": method, "result": result, "status": status}
+
+        rows = [
+            row("a[1]*", "GET+Query", "no_block_signal", 200),
+            row("a[1]*", "POST+Form", "no_block_signal", 200),
+            row("ax1yz", "GET+Query", "block_signal", 403),
+            row("'=sum", "GET+Query", "ambiguous", 403),
+            row("gone", "GET+Query", "skipped", None),
+            row("reset", "GET+Query", "transport_error", None),
+            row("limit", "GET+Query", "rate_limited", 429),
+            row("bad\x1bname", "GET+Query", "no_block_signal", 200),
+            {"phase": "baseline", "category": "c", "name": "control", "method": "GET+Query", "result": "no_block_signal", "status": 200},
+        ]
+        entries, left_out = snapshot(rows)
+        self.assertEqual(left_out, 4)
+        self.assertEqual([entry["probe"] for entry in entries], ["a[[]1][*]", "ax1yz", "=sum"])
+        self.assertNotIn("delivery", entries[0])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "e.json"
+            path.write_text(snapshot_json(entries), encoding="utf-8")
+            checks = evaluate(load_expectations(path), rows)
+        self.assertEqual((checks["met"], checks["unmet"], checks["unmatched"]), (4, [], []))
+
+    def test_write_expectations_is_refused_where_it_cannot_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            existing = Path(directory) / "expect.json"
+            existing.write_text('[{"probe":"*","status":200}]', encoding="utf-8")
+            hits = len(self.server.hits)
+            for args in (
+                ("--url", self.url, "--expect", str(existing), "--write-expectations", str(existing)),
+                ("--url", self.url, "--dry-run", "--write-expectations", str(Path(directory) / "n.json")),
+                ("--trend", "a.csv", "b.csv", "--write-expectations", str(Path(directory) / "n.json")),
+            ):
+                with self.subTest(args=args[:3]):
+                    code, _, err = self.cli(*args)
+                    self.assertEqual(code, 2)
+                    self.assertIn("--write-expectations", err + " ".join(args))
+            self.assertEqual(len(self.server.hits), hits)
+            self.assertEqual(existing.read_text(encoding="utf-8"), '[{"probe":"*","status":200}]')
+
+    def test_inputs_answered_differently_by_delivery_are_listed_in_every_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = {kind: str(Path(directory) / f"r.{kind}") for kind in ("json", "md", "html")}
+            _, (code, out, _) = self.demo(
+                directory, "--json", paths["json"], "--markdown", paths["md"], "--html", paths["html"]
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("DIFFERENT OUTCOME BY DELIVERY", out)
+            data = json.loads(Path(paths["json"]).read_text(encoding="utf-8"))
+            item = next(i for i in data["delivery_differences"] if i["name"] == "inert_markup_marker")
+            self.assertEqual(item["deliveries"]["GET+Query"]["status"], "403")
+            self.assertEqual(item["deliveries"]["POST+Form"]["status"], "200")
+            self.assertIn("## Same input, different outcome by delivery", Path(paths["md"]).read_text(encoding="utf-8"))
+            self.assertIn("Same input, different outcome by delivery", Path(paths["html"]).read_text(encoding="utf-8"))
+
+    def test_uniform_answers_and_unsent_deliveries_are_not_differences(self):
+        from firestorm.history import delivery_differences
+
+        rows = [
+            {"phase": "probe", "category": "c", "name": "n", "method": "GET+Query", "result": "block_signal", "status": 403},
+            {"phase": "probe", "category": "c", "name": "n", "method": "POST+Form", "result": "block_signal", "status": 403},
+            {"phase": "probe", "category": "c", "name": "n", "method": "POST+JSON", "result": "skipped", "status": None},
+            {"phase": "baseline", "category": "c", "name": "n", "method": "POST+JSON", "result": "no_block_signal", "status": 200},
+        ]
+        self.assertEqual(delivery_differences(rows), [])
+        code, out, _ = self.cli("--demo", "--pack", "reflection", "--plain")
+        self.assertEqual(code, 0)
+        self.assertNotIn("DIFFERENT OUTCOME BY DELIVERY", out)
+
+    def test_trend_writes_markdown_and_never_over_an_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, _ = self.demo(directory)
+            second = str(Path(directory) / "second.csv")
+            self.cli("--url", self.url, "--pack", "reflection", "--interval", "0", "--plain", "--csv", second, "--quiet")
+            report = str(Path(directory) / "trend.md")
+            code, out, err = self.cli("--trend", first, second, "--markdown", report, "--plain")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("Markdown saved", out)
+            text = Path(report).read_text(encoding="utf-8")
+            self.assertIn("trend across 2 saved runs", text)
+            self.assertIn("| inert_markup_marker | GET+Query | ambiguous (HTTP 403) | no_block_signal (HTTP 200) |", text)
+            self.assertIn("nothing was sent", text)
+            code, _, err = self.cli("--trend", first, second, "--markdown", first)
+            self.assertEqual(code, 2)
+            self.assertIn("choose another output path", err)
+
+
 if __name__ == "__main__":
     unittest.main()

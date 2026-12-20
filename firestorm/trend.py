@@ -74,6 +74,41 @@ def trend_json(trend):
     return json.dumps(report, indent=2, ensure_ascii=False) + "\n"
 
 
+def _md(value):
+    return str(value if value is not None else "—").replace("|", "\\|").replace("\n", " ")
+
+
+def trend_markdown(trend, limit=200):
+    """The trend as a Markdown summary for a ticket or a review."""
+    runs = trend["runs"]
+    out = [
+        f"# Firestorm {VERSION} trend across {len(runs)} saved runs",
+        "",
+        "> **Unconfirmed.** Rendered from saved results; nothing was sent. A delivery that changed",
+        "> between runs is an observation, and its cause is not inferred.",
+        "",
+        f"Deliveries that changed: {len(trend['flips'])}. Stayed the same: {trend['stable']}.",
+        "",
+        "| Run | File | Probe rows | Results | Notable rows |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for index, run in enumerate(runs, 1):
+        results = ", ".join(f"{name} {count}" for name, count in run["results"].items())
+        out.append(f"| {index} | {_md(run['label'])} | {run['probe_rows']} | {_md(results)} | {run['notable']} |")
+    out += ["", "## Deliveries that changed", ""]
+    if trend["flips"]:
+        out.append("| Probe | Delivery | " + " | ".join(str(index) for index in range(1, len(runs) + 1)) + " |")
+        out.append("| --- | --- |" + " --- |" * len(runs))
+        for item in trend["flips"][:limit]:
+            cells = ["—" if state is None else _md(f"{state[1]} (HTTP {state[0]})") for state in item["states"]]
+            out.append(f"| {_md(item['name'])} | {_md(item['method'])} | " + " | ".join(cells) + " |")
+        if len(trend["flips"]) > limit:
+            out += ["", f"{len(trend['flips']) - limit} more are in the JSON export."]
+    else:
+        out.append("Every delivery kept its status and result in every run.")
+    return "\n".join(out) + "\n"
+
+
 def run_labels(paths):
     """Short, distinct labels for the files: the name, or the full path on a clash."""
     names = [Path(path).name for path in paths]

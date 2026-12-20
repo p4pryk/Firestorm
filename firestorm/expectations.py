@@ -7,9 +7,10 @@ and a met one confirms neither a WAF block nor that the application is safe.
 """
 
 import fnmatch
+import json
 import re
 
-from .engine import DELIVERY_NAMES, RESULTS
+from .engine import DELIVERY_NAMES, RESULTS, VERSION
 from .rules import SIGNAL_LABELS, load_json
 
 COMPARISONS = (
@@ -22,7 +23,9 @@ COMPARISONS = (
 )
 _KEYS = {"probe", "category", "delivery", "result", "status", "signals", "not_signals", "comparison", "note"}
 _CONDITIONS = ("result", "status", "signals", "not_signals", "comparison")
-MAX_EXPECTATIONS = 200
+MAX_EXPECTATIONS = 1000
+# A snapshot leaves these out: they describe the run, not a response that can be expected again.
+UNSTABLE_RESULTS = ("skipped", "transport_error", "rate_limited")
 
 
 def _listed(rule, key, index, check, what):
@@ -193,6 +196,68 @@ def evaluate(rules, rows):
                 met += 1
                 row["expectation"] = row["expectation"] or "met"
     return {"rules": len(rules), "met": met, "unmet": unmet, "unmatched": unmatched, "all": tuple(rules)}
+
+
+def _plain(value):
+    """The name as it was sent: a saved CSV prefixes a formula-like cell with an apostrophe."""
+    text = str(value or "")
+    if text.startswith("'") and text[1:].lstrip().startswith(("=", "+", "-", "@")):
+        return text[1:]
+    return text
+
+
+def snapshot(rows):
+    """Turn a run into expectation entries that this same run meets.
+
+    One entry per input when every delivery got the same status and result, otherwise
+    one per delivery. Returns ``(entries, left_out)``; rows that were never answered
+    (skipped, transport error, rate limited) and names that cannot be written as a
+    printable pattern are counted in ``left_out``.
+    """
+    inputs, left_out = {}, 0
+    for row in rows:
+        if row.get("phase") == "baseline":
+            continue
+        name, category = _plain(row.get("name")), _plain(row.get("category"))
+        pattern = re.sub(r"([*?\[])", r"[\1]", name)
+        status = row.get("status")
+        usable = (
+            row.get("result") in RESULTS
+            and row.get("result") not in UNSTABLE_RESULTS
+            and isinstance(status, int)
+            and not isinstance(status, bool)
+            and 100 <= status <= 599
+            and row.get("method") in DELIVERY_NAMES
+            and _label(pattern)
+            and (not category or _label(category))
+        )
+        if not usable:
+            left_out += 1
+            continue
+        inputs.setdefault((category, pattern), {})[row["method"]] = (row["result"], status)
+    entries = []
+    for (category, pattern), deliveries in inputs.items():
+        base = {"probe": pattern}
+        if category:
+            base["category"] = re.sub(r"([*?\[])", r"[\1]", category)
+        if len(set(deliveries.values())) == 1:
+            result, status = next(iter(deliveries.values()))
+            entries.append({**base, "result": result, "status": status})
+        else:
+            entries += [
+                {**base, "delivery": method, "result": result, "status": status}
+                for method, (result, status) in deliveries.items()
+            ]
+    return entries, left_out
+
+
+def snapshot_json(entries):
+    document = {
+        "comment": f"Written by firestorm {VERSION} --write-expectations from one run. These are that run's "
+        "observations, not a statement of what is correct: review them before relying on them.",
+        "expectations": entries,
+    }
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
 
 
 def has_unmet(checks):

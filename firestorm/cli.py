@@ -40,7 +40,7 @@ from .terminal_ui import (
     report,
     run_terminal,
 )
-from .trend import MAX_RUNS, build_trend, run_labels, trend_json
+from .trend import MAX_RUNS, build_trend, run_labels, trend_json, trend_markdown
 
 
 def print_report(results, csv_path=None):
@@ -212,6 +212,11 @@ def parse_args(argv):
 
     add = parser.add_argument_group("checks").add_argument
     add("--expect", help="JSON file of expected observations per probe; exit 4 when one is unmet")
+    add(
+        "--write-expectations",
+        metavar="FILE",
+        help="Write this run's observations as an --expect file to review and keep",
+    )
     add("--compare", help="Earlier Firestorm CSV; report what changed since that run")
     add("--fail-on-change", action="store_true", help="With --compare or --trend: exit 3 if anything changed")
 
@@ -259,7 +264,8 @@ def parse_args(argv):
         print(completion_script(parser, args.completion), end="")
         raise SystemExit(0)
     if args.trend:
-        allowed = {"trend", "json", "save_terminal", "fail_on_change", "plain", "profile", "help", "version"}
+        allowed = {"trend", "json", "markdown", "save_terminal", "fail_on_change", "plain", "profile"}
+        allowed |= {"help", "version"}
         others = [
             action.option_strings[0]
             for action in parser._actions
@@ -269,12 +275,12 @@ def parse_args(argv):
         ]
         if others:
             parser.error(
-                "--trend only reads saved CSVs; it accepts --json, --save-terminal, --fail-on-change and "
+                "--trend only reads saved CSVs; it accepts --json, --markdown, --save-terminal, --fail-on-change and "
                 "--plain, not " + ", ".join(others)
             )
         if not 2 <= len(args.trend) <= MAX_RUNS:
             parser.error(f"--trend needs between 2 and {MAX_RUNS} results CSVs after one --trend")
-        _refuse_overwrite(parser, args.trend, args.json, args.save_terminal)
+        _refuse_overwrite(parser, args.trend, args.json, args.markdown, args.save_terminal)
         return args
     if args.audit_payloads or args.list_packs or args.describe or args.explain_signals:
         return args
@@ -294,7 +300,9 @@ def parse_args(argv):
         if not any(item == "--csv" or item.startswith("--csv=") for item in argv):
             args.no_csv = True
         inputs = [path for path in (args.from_csv, args.compare, args.expect, args.rules) if path]
-        _refuse_overwrite(parser, inputs, args.json, args.html, args.markdown, args.junit, args.save_terminal)
+        _refuse_overwrite(
+            parser, inputs, args.json, args.html, args.markdown, args.junit, args.save_terminal, args.write_expectations
+        )
         return args
     if args.demo:
         if args.url or args.host or args.allow_remote:
@@ -310,6 +318,10 @@ def parse_args(argv):
         if not any(item == "--interval" or item.startswith("--interval=") for item in argv):
             args.interval = 0.05
         args.url = "http://127.0.0.1/"  # replaced by the fixture address at run time
+    if args.write_expectations and args.dry_run:
+        parser.error("--write-expectations needs a run or --from-csv; a dry run observes nothing")
+    inputs = [args.expect, args.compare, args.rules, args.payloads_only, *args.extra_payloads]
+    _refuse_overwrite(parser, [path for path in inputs if path], args.write_expectations)
     if args.url and args.host:
         parser.error("choose --url or --host")
     if not args.url and not args.host:
@@ -400,6 +412,8 @@ def run(args):
             trend = build_trend([(label, load_results(path)) for label, path in zip(labels, args.trend)])
             if args.json:
                 Path(args.json).write_text(trend_json(trend), encoding="utf-8")
+            if args.markdown:
+                Path(args.markdown).write_text(trend_markdown(trend), encoding="utf-8")
         except (OSError, ValueError) as exc:
             print(f"Input/output error: {exc}", file=sys.stderr)
             return 2
@@ -409,6 +423,8 @@ def run(args):
         print_trend(console, trend)
         if args.json:
             console.print("[dim]JSON saved:[/]", Text(str(args.json)))
+        if args.markdown:
+            console.print("[dim]Markdown saved:[/]", Text(str(args.markdown)))
         try:
             if args.save_terminal and args.save_terminal.lower().endswith((".html", ".htm")):
                 console.save_html(args.save_terminal, inline_styles=True)
@@ -519,6 +535,7 @@ def _report_options(args, previous, expectations):
         junit_path=args.junit,
         quiet=args.quiet,
         explain=args.explain,
+        snapshot_path=args.write_expectations,
     )
 
 
